@@ -1,0 +1,481 @@
+Subject: Sweep BSD sockets across the remaining dependent files
+
+reviews/007-full-make-survey.md found 13 more files (beyond
+main/network.c, already fixed by patches/004) that independently
+reference sys/socket.h/netinet/in.h/netdb.h/arpa/inet.h/AF_UNIX/
+SOCK_STREAM/etc. This patch resolves 9 of them fully and fixes the
+sockets-specific portion of 2 more (each of which hits a separate,
+unrelated cause afterward — documented below and left for a later
+patch). The remaining 3 files (main/fastcgi.c, main/streams/xp_socket.c,
+sapi/cgi/cgi_main.c) are a single, tightly-coupled FastCGI/socket-stream
+subsystem, individually as large as main/network.c or larger; they are
+deliberately deferred to their own future stage rather than rushed here.
+
+Method: for every file, the actual compiler error list (fixing an
+include guard, recompiling, reading what's really flagged) determined
+scope — never a guess from reading the source alone, per the discipline
+already established in patches/004 and patches/005.
+
+Fully fixed (each file's corresponding make target now exits 0):
+
+- ext/standard/dns.c: netinet/in.h/netdb.h were unconditionally included
+  outside the (unset) HAVE_IPV6 branch. php_gethostbyaddr()'s non-IPv6
+  path, gethostbynamel()'s address-formatting loop, and
+  php_gethostbyname()'s address-formatting tail are now guarded; each
+  keeps working exactly where it was already dead code on this target
+  (php_network_gethostbyname(), disabled in patches/004, already always
+  returns NULL, so these paths were unreachable before this patch too —
+  this only lets them compile). The huge DNS-record-lookup section
+  (dns_check_record, dns_get_record, dns_get_mx, ~800 lines) needed no
+  changes: it is already gated by the existing, correctly-unset
+  HAVE_DNS_SEARCH_FUNC.
+- ext/standard/net.c: php_inet_ntop() is omitted entirely when
+  HAVE_SYS_SOCKET_H is unset — its only caller, net_get_interfaces() (via
+  iface_append_unicast()), is already excluded on this target since
+  HAVE_GETIFADDRS is unset, so nothing would ever call it.
+- ext/standard/file.c, ftp_fopen_wrapper.c, http_fopen_wrapper.c,
+  fopen_wrappers.c, main/php_open_temporary_file.c: each only had
+  unconditional includes with no actual BSD sockets usage in their own
+  code — guarding the includes was sufficient.
+- ext/standard/file_arginfo.h (generated arginfo, edited directly the
+  same way configure.ac/Zend.m4 already are in prior patches): the
+  STREAM_SOCK_STREAM/STREAM_SOCK_DGRAM constant registrations were the
+  only two in this block missing the `#if defined(...)` guard every
+  sibling constant (STREAM_SOCK_RAW, STREAM_IPPROTO_*, etc.) already
+  uses — extended to match.
+- ext/standard/ftp_fopen_wrapper.c also needed two small, standard,
+  well-known-value fallback defines unrelated to sockets but needed to
+  fully unblock this file: DT_UNKNOWN (0, matching
+  Zend/zend_virtual_cwd.h's own dirent fallback — this file uses PHP's
+  own php_stream_dirent struct, not a real dirent, so the constant is
+  purely informational) and SOCK_STREAM (1, passed only as an opaque
+  parameter to the already-disabled php_stream_sock_open_host(), which
+  ignores it and always fails).
+- ext/standard/proc_open.c: create_socketpair() now expands to
+  `(errno = ENOSYS, -1)` when BSD sockets are unavailable, reusing
+  proc_open()'s own existing errno-based error-reporting path for its
+  "socket" descriptor type rather than touching the calling function.
+
+Sockets cause fixed, but each now blocked by a separate, independent,
+not-yet-resolved cause (also identified in reviews/007, out of scope
+for this patch):
+
+- ext/opcache/ZendAccelerator.c: netdb.h include now guarded; compiling
+  now fails on `sys/mman.h: No such file or directory` (Zend's shared
+  memory manager wants mmap).
+- ext/standard/basic_functions.c: netdb.h include guarded and
+  inet_ntop()/inet_pton()/ip2long()/long2ip() (PHP_FUNCTION bodies) now
+  fail explicitly with RETURN_FALSE when BSD sockets are unavailable,
+  matching each function's own documented failure return; compiling now
+  fails on undeclared syslog.h constants (LOG_LOCAL0..7, LOG_PID,
+  LOG_CONS, LOG_NDELAY, LOG_NOTICE, etc.) for openlog()/syslog().
+
+Deferred entirely (not touched by this patch): main/fastcgi.c (1766
+lines, the FastCGI protocol implementation), main/streams/xp_socket.c
+(982 lines, the tcp://udp://unix:// stream transport implementation —
+also defines php_stream_socket_ops/php_stream_generic_socket_ops,
+already referenced as extern from main/network.c), and
+sapi/cgi/cgi_main.c (its FastCGI listen-socket setup calls into
+main/fastcgi.c directly). These three are interdependent and each
+individually comparable in size/scope to main/network.c; resolving them
+properly deserves its own dedicated stage rather than a rushed fit into
+this one.
+
+Resolves: "fatal error: netinet/in.h / netdb.h / sys/socket.h: No such
+file or directory" and the resulting undeclared-identifier chains
+(AF_INET, AF_UNIX, SOCK_STREAM, SOCK_DGRAM, struct sockaddr/in_addr/
+hostent) in the 11 files listed above.
+Depends on: patches/004-disable-network-core.patch (reuses
+HAVE_SYS_SOCKET_H as the umbrella guard it established).
+
+--- a/ext/standard/dns.c	2026-09-07 16:35:56
++++ b/ext/standard/dns.c	2026-09-07 16:35:56
+@@ -28,7 +28,7 @@
+ # include <winsock2.h>
+ # include <windows.h>
+ # include <Ws2tcpip.h>
+-#else
++#elif defined(HAVE_SYS_SOCKET_H)
+ #include <netinet/in.h>
+ #ifdef HAVE_ARPA_INET_H
+ #include <arpa/inet.h>
+@@ -194,7 +194,7 @@
+ 		return zend_string_init(out, strlen(out), 0);
+ 	}
+ 	return NULL; /* not a valid IP */
+-#else
++#elif defined(HAVE_SYS_SOCKET_H)
+ 	struct in_addr addr;
+ 	struct hostent *hp;
+ 
+@@ -211,6 +211,10 @@
+ 	}
+ 
+ 	return zend_string_init(hp->h_name, strlen(hp->h_name), 0);
++#else
++	/* MicroPHP: no BSD sockets on this target. See
++	 * reviews/008-disable-network-sweep.md. */
++	return NULL;
+ #endif
+ }
+ /* }}} */
+@@ -247,9 +251,6 @@
+ 	char *hostname;
+ 	size_t hostname_len;
+ 	struct hostent *hp;
+-	struct in_addr in;
+-	int i;
+-	char addr4[INET_ADDRSTRLEN];
+ 
+ 	ZEND_PARSE_PARAMETERS_START(1, 1)
+ 		Z_PARAM_PATH(hostname, hostname_len)
+@@ -266,26 +267,38 @@
+ 		RETURN_FALSE;
+ 	}
+ 
+-	array_init(return_value);
++#ifdef HAVE_SYS_SOCKET_H
++	{
++		struct in_addr in;
++		int i;
++		char addr4[INET_ADDRSTRLEN];
+ 
+-	for (i = 0;; i++) {
+-		/* On macos h_addr_list entries may be misaligned. */
+-		const char *ipaddr;
+-		struct in_addr *h_addr_entry; /* Don't call this h_addr, it's a macro! */
+-		memcpy(&h_addr_entry, &hp->h_addr_list[i], sizeof(struct in_addr *));
+-		if (!h_addr_entry) {
+-			return;
+-		}
++		array_init(return_value);
+ 
+-		in = *h_addr_entry;
+-		if (!(ipaddr = inet_ntop(AF_INET, &in, addr4, INET_ADDRSTRLEN))) {
+-			/* unlikely regarding (too) long hostname and protocols but checking still */
+-			php_error_docref(NULL, E_WARNING, "Host name to ip failed %s", hostname);
+-			continue;
+-		} else {
+-			add_next_index_string(return_value, ipaddr);
++		for (i = 0;; i++) {
++			/* On macos h_addr_list entries may be misaligned. */
++			const char *ipaddr;
++			struct in_addr *h_addr_entry; /* Don't call this h_addr, it's a macro! */
++			memcpy(&h_addr_entry, &hp->h_addr_list[i], sizeof(struct in_addr *));
++			if (!h_addr_entry) {
++				return;
++			}
++
++			in = *h_addr_entry;
++			if (!(ipaddr = inet_ntop(AF_INET, &in, addr4, INET_ADDRSTRLEN))) {
++				/* unlikely regarding (too) long hostname and protocols but checking still */
++				php_error_docref(NULL, E_WARNING, "Host name to ip failed %s", hostname);
++				continue;
++			} else {
++				add_next_index_string(return_value, ipaddr);
++			}
+ 		}
+ 	}
++#else
++	/* MicroPHP: no BSD sockets on this target; unreachable since
++	 * php_network_gethostbyname() above always returns NULL here. See
++	 * reviews/008-disable-network-sweep.md. */
++#endif
+ }
+ /* }}} */
+ 
+@@ -293,29 +306,39 @@
+ static zend_string *php_gethostbyname(char *name)
+ {
+ 	struct hostent *hp;
+-	struct in_addr *h_addr_0; /* Don't call this h_addr, it's a macro! */
+-	struct in_addr in;
+-	char addr4[INET_ADDRSTRLEN];
+-	const char *address;
+ 
+ 	hp = php_network_gethostbyname(name);
+ 	if (!hp) {
+ 		return zend_string_init(name, strlen(name), 0);
+ 	}
+ 
+-	/* On macos h_addr_list entries may be misaligned. */
+-	memcpy(&h_addr_0, &hp->h_addr_list[0], sizeof(struct in_addr *));
+-	if (!h_addr_0) {
+-		return zend_string_init(name, strlen(name), 0);
+-	}
++#ifdef HAVE_SYS_SOCKET_H
++	{
++		struct in_addr *h_addr_0; /* Don't call this h_addr, it's a macro! */
++		struct in_addr in;
++		char addr4[INET_ADDRSTRLEN];
++		const char *address;
+ 
+-	memcpy(&in.s_addr, h_addr_0, sizeof(in.s_addr));
++		/* On macos h_addr_list entries may be misaligned. */
++		memcpy(&h_addr_0, &hp->h_addr_list[0], sizeof(struct in_addr *));
++		if (!h_addr_0) {
++			return zend_string_init(name, strlen(name), 0);
++		}
+ 
+-	if (!(address = inet_ntop(AF_INET, &in, addr4, INET_ADDRSTRLEN))) {
+-		return NULL;
+-	}
++		memcpy(&in.s_addr, h_addr_0, sizeof(in.s_addr));
+ 
+-	return zend_string_init(address, strlen(address), 0);
++		if (!(address = inet_ntop(AF_INET, &in, addr4, INET_ADDRSTRLEN))) {
++			return NULL;
++		}
++
++		return zend_string_init(address, strlen(address), 0);
++	}
++#else
++	/* MicroPHP: no BSD sockets on this target; unreachable since
++	 * php_network_gethostbyname() above always returns NULL here. See
++	 * reviews/008-disable-network-sweep.md. */
++	return NULL;
++#endif
+ }
+ /* }}} */
+ 
+--- a/ext/standard/net.c	2026-09-07 16:35:56
++++ b/ext/standard/net.c	2026-09-07 16:35:56
+@@ -43,10 +43,16 @@
+ # include <ws2ipdef.h>
+ # include <Ws2tcpip.h>
+ # include <iphlpapi.h>
+-#else
++#elif defined(HAVE_SYS_SOCKET_H)
+ # include <netdb.h>
+ #endif
+ 
++/* MicroPHP: no BSD sockets on this target. php_inet_ntop() has no callers
++ * here regardless (net_get_interfaces(), its only user via
++ * iface_append_unicast(), is already excluded below since HAVE_GETIFADDRS
++ * is unset), so it is omitted entirely rather than stubbed. See
++ * reviews/008-disable-network-sweep.md. */
++#ifdef HAVE_SYS_SOCKET_H
+ PHPAPI zend_string* php_inet_ntop(const struct sockaddr *addr) {
+ 	socklen_t addrlen = sizeof(struct sockaddr_in);
+ 
+@@ -98,6 +104,7 @@
+ 
+ 	return NULL;
+ }
++#endif /* HAVE_SYS_SOCKET_H */
+ 
+ #if defined(PHP_WIN32) || defined(HAVE_GETIFADDRS) || defined(__PASE__)
+ static void iface_append_unicast(zval *unicast, zend_long flags,
+--- a/ext/standard/file.c	2026-09-07 16:35:56
++++ b/ext/standard/file.c	2026-09-07 16:35:56
+@@ -51,11 +51,13 @@
+ # ifdef HAVE_SYS_SELECT_H
+ #  include <sys/select.h>
+ # endif
+-# include <sys/socket.h>
+-# include <netinet/in.h>
+-# include <netdb.h>
+-# ifdef HAVE_ARPA_INET_H
+-#  include <arpa/inet.h>
++# ifdef HAVE_SYS_SOCKET_H
++#  include <sys/socket.h>
++#  include <netinet/in.h>
++#  include <netdb.h>
++#  ifdef HAVE_ARPA_INET_H
++#   include <arpa/inet.h>
++#  endif
+ # endif
+ #endif
+ 
+--- a/ext/standard/file_arginfo.h	2026-09-07 16:35:56
++++ b/ext/standard/file_arginfo.h	2026-09-07 16:35:56
+@@ -88,8 +88,12 @@
+ #if (defined(IPPROTO_RAW) || defined(PHP_WIN32))
+ 	REGISTER_LONG_CONSTANT("STREAM_IPPROTO_RAW", IPPROTO_RAW, CONST_PERSISTENT);
+ #endif
++#if defined(SOCK_STREAM)
+ 	REGISTER_LONG_CONSTANT("STREAM_SOCK_STREAM", SOCK_STREAM, CONST_PERSISTENT);
++#endif
++#if defined(SOCK_DGRAM)
+ 	REGISTER_LONG_CONSTANT("STREAM_SOCK_DGRAM", SOCK_DGRAM, CONST_PERSISTENT);
++#endif
+ #if defined(SOCK_RAW)
+ 	REGISTER_LONG_CONSTANT("STREAM_SOCK_RAW", SOCK_RAW, CONST_PERSISTENT);
+ #endif
+--- a/ext/standard/ftp_fopen_wrapper.c	2026-09-07 16:35:56
++++ b/ext/standard/ftp_fopen_wrapper.c	2026-09-07 16:35:56
+@@ -48,7 +48,7 @@
+ 
+ #ifdef PHP_WIN32
+ #include <winsock2.h>
+-#else
++#elif defined(HAVE_SYS_SOCKET_H)
+ #include <netinet/in.h>
+ #include <netdb.h>
+ #ifdef HAVE_ARPA_INET_H
+@@ -66,6 +66,19 @@
+ 
+ #include "php_fopen_wrappers.h"
+ 
++/* MicroPHP: no BSD sockets on this target. Both fall back to their
++ * standard, well-known values: DT_UNKNOWN matches zend_virtual_cwd.h's own
++ * dirent fallback, and SOCK_STREAM is passed only to the already-disabled
++ * php_stream_sock_open_host() (patches/004), which ignores its value and
++ * always fails, so any placeholder is inert. See
++ * reviews/008-disable-network-sweep.md. */
++#ifndef DT_UNKNOWN
++# define DT_UNKNOWN 0
++#endif
++#ifndef SOCK_STREAM
++# define SOCK_STREAM 1
++#endif
++
+ #define FTPS_ENCRYPT_DATA 1
+ #define GET_FTP_RESULT(stream)	get_ftp_result((stream), tmp_line, sizeof(tmp_line))
+ 
+--- a/ext/standard/http_fopen_wrapper.c	2026-09-07 16:35:56
++++ b/ext/standard/http_fopen_wrapper.c	2026-09-07 16:35:56
+@@ -51,7 +51,7 @@
+ 
+ #ifdef PHP_WIN32
+ #include <winsock2.h>
+-#else
++#elif defined(HAVE_SYS_SOCKET_H)
+ #include <netinet/in.h>
+ #include <netdb.h>
+ #ifdef HAVE_ARPA_INET_H
+--- a/ext/standard/proc_open.c	2026-09-07 16:35:56
++++ b/ext/standard/proc_open.c	2026-09-07 16:35:56
+@@ -913,8 +913,13 @@
+ 
+ #ifdef PHP_WIN32
+ #define create_socketpair(socks) socketpair_win32(AF_INET, SOCK_STREAM, 0, (socks), 0)
+-#else
++#elif defined(HAVE_SYS_SOCKET_H)
+ #define create_socketpair(socks) socketpair(AF_UNIX, SOCK_STREAM, 0, (socks))
++#else
++/* MicroPHP: no BSD sockets on this target, so proc_open()'s "socket"
++ * descriptor type always fails explicitly via the existing errno-based
++ * error path below. See reviews/008-disable-network-sweep.md. */
++#define create_socketpair(socks) (errno = ENOSYS, -1)
+ #endif
+ 
+ static zend_result set_proc_descriptor_to_socket(descriptorspec_item *desc)
+--- a/main/fopen_wrappers.c	2026-09-07 16:35:56
++++ b/main/fopen_wrappers.c	2026-09-07 16:35:56
+@@ -51,7 +51,7 @@
+ 
+ #ifdef PHP_WIN32
+ #include <winsock2.h>
+-#else
++#elif defined(HAVE_SYS_SOCKET_H)
+ #include <netinet/in.h>
+ #include <netdb.h>
+ #ifdef HAVE_ARPA_INET_H
+--- a/main/php_open_temporary_file.c	2026-09-07 16:35:56
++++ b/main/php_open_temporary_file.c	2026-09-07 16:35:56
+@@ -31,6 +31,7 @@
+ #include "win32/winutil.h"
+ #else
+ #include <sys/param.h>
++#ifdef HAVE_SYS_SOCKET_H
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+ #include <netdb.h>
+@@ -38,6 +39,7 @@
+ #include <arpa/inet.h>
+ #endif
+ #endif
++#endif
+ #ifdef HAVE_SYS_TIME_H
+ #include <sys/time.h>
+ #endif
+--- a/ext/opcache/ZendAccelerator.c	2026-09-07 16:35:56
++++ b/ext/opcache/ZendAccelerator.c	2026-09-07 16:35:56
+@@ -62,7 +62,7 @@
+ # include "Optimizer/zend_call_graph.h"
+ #endif
+ 
+-#ifndef ZEND_WIN32
++#if !defined(ZEND_WIN32) && defined(HAVE_SYS_SOCKET_H)
+ #include  <netdb.h>
+ #endif
+ 
+--- a/ext/standard/basic_functions.c	2026-09-07 16:35:56
++++ b/ext/standard/basic_functions.c	2026-09-07 16:35:56
+@@ -67,7 +67,7 @@
+ #include <sys/stat.h>
+ #endif
+ 
+-#ifndef PHP_WIN32
++#if !defined(PHP_WIN32) && defined(HAVE_SYS_SOCKET_H)
+ # include <netdb.h>
+ #endif
+ 
+@@ -523,6 +523,12 @@
+ }
+ /* }}} */
+ 
++/* MicroPHP: no BSD sockets on this target, so inet_ntop()/inet_pton()/
++ * ip2long()/long2ip() cannot do real work; each fails explicitly rather
++ * than dereferencing types/functions that don't exist. See
++ * reviews/008-disable-network-sweep.md. */
++#ifdef HAVE_SYS_SOCKET_H
++
+ /* {{{ Converts a packed inet address to a human readable IP address string */
+ PHP_FUNCTION(inet_ntop)
+ {
+@@ -640,6 +646,53 @@
+ }
+ /* }}} */
+ 
++#else /* !HAVE_SYS_SOCKET_H */
++
++PHP_FUNCTION(inet_ntop)
++{
++	char *address;
++	size_t address_len;
++
++	ZEND_PARSE_PARAMETERS_START(1, 1)
++		Z_PARAM_STRING(address, address_len)
++	ZEND_PARSE_PARAMETERS_END();
++	RETURN_FALSE;
++}
++
++PHP_FUNCTION(inet_pton)
++{
++	char *address;
++	size_t address_len;
++
++	ZEND_PARSE_PARAMETERS_START(1, 1)
++		Z_PARAM_PATH(address, address_len)
++	ZEND_PARSE_PARAMETERS_END();
++	RETURN_FALSE;
++}
++
++PHP_FUNCTION(ip2long)
++{
++	char *addr;
++	size_t addr_len;
++
++	ZEND_PARSE_PARAMETERS_START(1, 1)
++		Z_PARAM_PATH(addr, addr_len)
++	ZEND_PARSE_PARAMETERS_END();
++	RETURN_FALSE;
++}
++
++PHP_FUNCTION(long2ip)
++{
++	zend_long sip;
++
++	ZEND_PARSE_PARAMETERS_START(1, 1)
++		Z_PARAM_LONG(sip)
++	ZEND_PARSE_PARAMETERS_END();
++	RETURN_FALSE;
++}
++
++#endif /* HAVE_SYS_SOCKET_H */
++
+ /********************
+  * System Functions *
+  ********************/

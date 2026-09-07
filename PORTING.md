@@ -89,18 +89,46 @@
   directory feature dereferences `struct dirent` fields directly and does not
   compile with this patch alone — deliberately left unfixed, out of this
   patch's scope. See `reviews/006-disable-dir-family.md`.
-- Configure success is not compilation, linking, or execution success. Seven
-  individual object files have now been compiled in isolation to isolate
-  causes (`Zend/zend.lo`, `Zend/zend_virtual_cwd.lo`, `main/network.lo`,
-  `main/streams/plain_wrapper.lo`, `main/php_glob.lo`, `main/php_scandir.lo`,
-  `ext/standard/dir.lo`); no full `make` has been attempted.
-  `main/php_ini.c` is the next known, independent compile blocker.
+- Stage 7 ran a full-tree `make -k` survey (no code changes) to find the
+  overall remaining shape of work instead of continuing strictly one file at
+  a time. 41 distinct compile targets failed, falling into five independent
+  cause categories: BSD sockets (13 more files beyond `main/network.c`),
+  `ext/date/lib/timelib.h`'s own `int32_t`/`uint32_t` redefinition
+  conflicting with the cross-compiler's real `stdint.h` (the single largest
+  category by file count — affects all of `ext/date` plus several files that
+  transitively include date headers), missing `sys/mman.h` (Zend's memory
+  manager and fibers, plus phpdbg), the remaining `DIR`/`dirent` occurrences
+  beyond patches/003/005, and a handful of unrelated signal/pthread/syslog
+  singletons. See `reviews/007-full-make-survey.md`.
+- Stage 8 (tasks/005) accepted a sixth patch,
+  `patches/006-disable-network-sweep.patch`, sweeping the BSD sockets
+  category: 8 of 13 files now compile cleanly
+  (`ext/standard/dns.c`/`net.c`/`file.c`/`ftp_fopen_wrapper.c`/
+  `http_fopen_wrapper.c`/`proc_open.c`, `main/fopen_wrappers.c`,
+  `main/php_open_temporary_file.c`); 2 more
+  (`ext/opcache/ZendAccelerator.c`, `ext/standard/basic_functions.c`) have
+  their sockets cause resolved but now hit `sys/mman.h` and undeclared
+  `syslog.h` constants respectively (separate, independent, not fixed here).
+  `main/fastcgi.c`, `main/streams/xp_socket.c`, and `sapi/cgi/cgi_main.c`
+  were deliberately left untouched — one interdependent FastCGI/socket-stream
+  subsystem, each file individually comparable in size/scope to
+  `main/network.c`, deserving its own dedicated stage. See
+  `reviews/008-disable-network-sweep.md`.
+- Configure success is not compilation, linking, or execution success.
+  Fifteen individual object files have now been confirmed compiling in
+  isolation across all stages; no full `make` has succeeded (41 targets
+  failed in the stage-7 survey, now fewer after stage 8's fixes but not
+  re-counted). `sys/mman.h`, `syslog.h` constants, the `int32_t`/`uint32_t`
+  conflict, the remaining `DIR`/`dirent` occurrences, and the deferred
+  FastCGI/socket-stream subsystem are all known, independent, not-yet-fixed
+  causes.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 5 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 6 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
-  `patches/005-disable-dir-family.patch`. No optional PHP features are
+  `patches/005-disable-dir-family.patch`,
+  `patches/006-disable-network-sweep.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
