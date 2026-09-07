@@ -158,12 +158,41 @@
   `void`-returning in the real API too, so a silent no-op is faithful, not
   fabricated). **`main/main.c` and `ext/standard/basic_functions.c` now
   compile cleanly.** See `reviews/010-fix-syslog-constants.md`.
+- Stage 11: `reviews/011-codex-direction-review.md` (an independent review of
+  patches 1–8) found that `scripts/build.sh prepare-php` configured PHP with
+  no SAPI selection, defaulting to building CLI/CGI/phpdbg standalone
+  binaries — none of which will ever ship in Pico firmware. Continuing to
+  chase `make -k` failures across that surface risked spending effort on
+  code that will never be linked into the actual firmware. Verdict: patches
+  1–8 are sound and not wasted (the sockets/DIR/int32/syslog gaps they fix
+  are still present in a minimal build), but further CLI/CGI/phpdbg/FastCGI/
+  OPcache-stubbing patches should stop until a minimal SAPI target is
+  defined.
+- Stage 12 (tasks/006) reconfigured `prepare-php` to add
+  `--enable-embed=static --disable-cli --disable-cgi --disable-phpdbg`,
+  producing a static `libphp.a` (`PHP_SAPI = embed`, `PHP_BINARIES` empty)
+  instead of standalone executables. Confirmed: all 8 existing patches still
+  apply and every previously-fixed file still compiles; `sapi/cli/*`,
+  `sapi/cgi/cgi_main.c`, `main/fastcgi.c`, `sapi/phpdbg/*` all disappeared
+  from the object list entirely (the FastCGI/socket-stream subsystem
+  deferred in reviews/008 no longer needs a future stage at all — it's
+  unreachable from this build target). A fresh full-tree survey now shows
+  **9 failing targets, down from 41**: `sys/mman.h` (4 files —
+  `ext/opcache/ZendAccelerator.c`, `Zend/zend_alloc.c`, `Zend/zend_fibers.c`,
+  `ext/pcre/pcre2lib/pcre2_jit_compile.c`), the remaining `DIR`/`dirent`
+  occurrences (4 files — `ext/spl/spl_directory.c`, `main/php_ini.c`,
+  `main/streams/glob_wrapper.c`, `main/streams/userspace.c`), and
+  `main/streams/xp_socket.c` (BSD sockets, still deferred — it's part of
+  core `main/streams`, not SAPI-specific, so still needed). No new causes
+  were fixed in this stage, per reviews/011's explicit instruction to
+  reconfigure and re-baseline only. See `reviews/012-minimal-embed-sapi.md`.
 - Configure success is not compilation, linking, or execution success. 36
-  individual object files have now been confirmed compiling in isolation
-  across all stages; no full `make` has succeeded. `sys/mman.h`, the
-  remaining `DIR`/`dirent` occurrences, and the deferred FastCGI/
-  socket-stream subsystem are the last known, independent, not-yet-fixed
-  causes from the reviews/007 survey.
+  individual object files have been confirmed compiling in isolation across
+  all stages (re-verified under the new embed configuration); 9 known,
+  independent causes remain, none newly discovered, all already tracked.
+  Whether `ext/opcache` belongs in the minimal object list at all (Milestone
+  1 needs no bytecode caching) is unconfirmed and worth checking before
+  treating `sys/mman.h` as a fixed four-file scope.
 - PHP compilation, linking, startup, and execution remain unverified.
 - 8 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,

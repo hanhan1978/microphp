@@ -26,7 +26,10 @@ case "$stage" in
         isa_flags='-mcpu=cortex-m33 -mthumb -march=armv8-m.main+fp+dsp -mcmse -mfloat-abi=softfp'
         export CFLAGS="$isa_flags"
         export LDFLAGS="$isa_flags --specs=nosys.specs"
-        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml) 2>&1 | tee logs/php-configure.log
+        # No standalone SAPI binary will ever run on Pico; embed a static
+        # libphp.a into platform/pico's own C main() instead. See
+        # reviews/011-codex-direction-review.md and reviews/012-minimal-embed-sapi.md.
+        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg) 2>&1 | tee logs/php-configure.log
         ;;
     php)
         if [[ ! -x platform/pico/build-php.sh ]]; then
