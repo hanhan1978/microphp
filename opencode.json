@@ -1,0 +1,64 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "share": "disabled",
+  "enabled_providers": ["microphp-ollama"],
+  "model": "microphp-ollama/microphp-gpt-oss:20b",
+  "small_model": "microphp-ollama/microphp-gpt-oss:20b",
+  "default_agent": "microphp",
+  "instructions": ["PLAN.md", "PORTING.md"],
+  "lsp": false,
+  "formatter": false,
+  "provider": {
+    "microphp-ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "MicroPHP Ollama (local)",
+      "options": {
+        "baseURL": "http://127.0.0.1:11434/v1"
+      },
+      "models": {
+        "microphp-gpt-oss:20b": {
+          "name": "MicroPHP gpt-oss 20b (64K)",
+          "tool_call": true,
+          "limit": {"context": 65536, "output": 8192}
+        }
+      }
+    }
+  },
+  "agent": {
+    "microphp": {
+      "description": "Implement and commit one reviewed MicroPHP stage, then stop.",
+      "mode": "primary",
+      "steps": 40,
+      "prompt": "You implement official PHP 8.5 for Pico 2 W. Follow AGENTS.md, PLAN.md, PORTING.md and exactly the assigned task. Use exact paths returned by tools. Build only with Docker. Resolve one cause at a time. Inspect exit codes and error messages; a completed tool call can still contain a failed command. If a command fails, fix its cause and rerun the entire failed command. Create the review record before staging. Before committing, run git status --short and git diff --cached --stat and confirm every intended file is staged. After committing, run git status --porcelain and confirm it is empty. Never claim completion with uncommitted files. Report the SHA and stop. Never start a later stage, delegate, invent test success, replace PHP with another interpreter, or merge a branch."
+    }
+  },
+  "permission": {
+    "*": "deny",
+    "read": "allow",
+    "list": "allow",
+    "glob": "allow",
+    "grep": "allow",
+    "edit": {
+      "*": "allow",
+      "php-src/*": "deny",
+      ".git/*": "deny"
+    },
+    "bash": {
+      "*": "deny",
+      "git *": "allow",
+      "docker compose *": "allow",
+      "./scripts/*": "allow",
+      "pwd": "allow",
+      "ls *": "allow",
+      "cat *": "allow",
+      "echo *": "allow",
+      "printf *": "allow",
+      "sed *": "allow",
+      "rg *": "allow",
+      "mkdir *": "allow",
+      "chmod +x scripts/*": "allow",
+      "chmod +x platform/pico/*": "allow"
+    }
+  }
+}

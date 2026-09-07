@@ -438,6 +438,7 @@ echo "Hello MicroPHP\n";
 - Dockerfile と compose.yml は repository root。ビルド依存は Docker 内に保持する。
 - Ubuntu に sudo 権限はある。既存 Docker が利用可能なので、初期構築では host package を追加しない。
 - Ubuntu のローカル LLM が小段階を実装し、検証とレビュー記録を残してコミットする。
+- 実装エージェントは OpenCode、モデル実行は Ollama を使う。初期モデルは既存の gpt-oss:20b。
 - コミットごとに停止し、ユーザーとレビュー担当が確認してから次の小段階を開始する。
 - 全体ビルドが未完成でも、対象の原因が解消したことをログで示せれば、小段階を完了できる。
   次の独立したエラーと、全体ビルドがまだ成功していないことを明示する。

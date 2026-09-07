@@ -33,11 +33,18 @@ ELF / UF2 は `build/platform/`、生成ソースは `build/php-src/`、ログ�
 
 ## Local model
 
-既存の Ollama `gpt-oss:20b` と Claude Code を利用する。接続先は localhost の Ollama。
+既存の Ollama `gpt-oss:20b` と OpenCode 1.18.29 を利用する。接続先は localhost の Ollama。
+`opencode.json` で provider、モデル、権限、40 ステップ上限を管理する。
+AGENTS.md は OpenCode が読み込み、PLAN.md と PORTING.md も instructions で読み込む。
 起動手順は `scripts/local-agent.sh`。`Modelfile` は既存の重みを使う 64K context の別名を定義する。
 初回のみ `ollama create microphp-gpt-oss:20b -f Modelfile` を実行する。
 モデルの読取・編集・ビルド能力は実際の小課題で評価する。
 GPU VRAM と context の使用量は別に測る。PHP ソース全体をプロンプトに投入しない。
+
+現在、OpenCode の接続と個々のツール動作は確認済みだが、課題完了・コミットまでの
+統合テストは 3 回とも未完了となった。自律実行の準備完了とは扱わない。
+`reviews/000-opencode-runner.md` に結果と類似の upstream 不具合報告を記録している。
+下記は連携の問題を解消し、レビューした後に使う起動コマンド。
 
 ```bash
 # 前段階のレビュー完了後、指定した 1 段階を実行する
@@ -45,11 +52,13 @@ GPU VRAM と context の使用量は別に測る。PHP ソース全体をプロ�
 ```
 
 起動スクリプトは現在のレビュー済み HEAD から `codex/<stage>` ブランチを作り、
-1 回だけ実行して終了する。30 分で停止し、失敗・未コミット・未保存差分も検出する。
+`opencode run --pure` で 1 回だけ実行して終了する。30 分で停止し、失敗・未コミット・未保存差分も検出する。
 非対話で許可しているツールはファイル操作、Git、Docker Compose と明示した読取コマンド。
 追加のコマンドが必要な場合は許可拒否を報告する。これはホスト全体の sandbox ではない。
-`MICROPHP_STAGE_TIMEOUT`、`MICROPHP_MODEL`、`MICROPHP_CLAUDE_BIN` は起動時に上書きできる。
+`MICROPHP_STAGE_TIMEOUT` と `MICROPHP_OPENCODE_BIN` は起動時に上書きできる。
+モデルを変更するときは opencode.json に登録し、`MICROPHP_MODEL` に Ollama のモデル名を指定する。
+イベントログは `logs/agent-*.jsonl`、診断ログは同じ名前の `.stderr`。
 
 モデル公式情報: https://developers.openai.com/api/docs/models/gpt-oss-20b
 
-Ollama 接続手順: https://docs.ollama.com/integrations/claude-code
+Ollama 接続手順: https://opencode.ai/docs/providers/#ollama

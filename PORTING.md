@@ -10,6 +10,10 @@
 - PHP cross-configuration, compilation, linking, startup, and execution remain unverified.
 - No porting patches have been accepted. No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
+- Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
+  `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.
+  End-to-end local stage completion is not validated yet: three integration probes
+  stopped incomplete. See `reviews/000-opencode-runner.md` before starting PHP stage 001.
 
 ## Records for every porting decision
 
