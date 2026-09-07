@@ -20,7 +20,13 @@ case "$stage" in
         (cd build/php-src && ./buildconf --force) 2>&1 | tee logs/php-buildconf.log
         export CC=arm-none-eabi-gcc
         export CXX=arm-none-eabi-g++
-        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --enable-maintainer-zts --disable-libxml) 2>&1 | tee logs/php-configure.log
+        # Matches the validated platform probe ABI (rp2350-arm-s). newlib has no
+        # syscalls on bare metal, so --specs=nosys.specs supplies the _exit/_sbrk stubs;
+        # it must appear only once or gcc errors on a duplicate spec rename.
+        isa_flags='-mcpu=cortex-m33 -mthumb -march=armv8-m.main+fp+dsp -mcmse -mfloat-abi=softfp'
+        export CFLAGS="$isa_flags"
+        export LDFLAGS="$isa_flags --specs=nosys.specs"
+        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml) 2>&1 | tee logs/php-configure.log
         ;;
     php)
         if [[ ! -x platform/pico/build-php.sh ]]; then

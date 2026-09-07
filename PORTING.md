@@ -7,7 +7,12 @@
 - PHP: 8.5.10, commit `34308a6666b2d489c509541ea9befea9e2b42348`.
 - Stage 0 validated the compiler, SDK, ELF/UF2 generation, and PHP buildconf only.
   See `reviews/000-bootstrap.md` for measured results and limitations.
-- PHP cross-configuration, compilation, linking, startup, and execution remain unverified.
+- Stage 1 established a reproducible cross-configure command (`scripts/build.sh
+  prepare-php`: `arm-none-eabi-gcc`/`g++`, the platform probe's ISA/ABI flags,
+  `--specs=nosys.specs`, `--disable-all --without-libxml`) and resolved the first
+  configure failure (missing newlib syscall stubs). Configure now fails later on
+  `inet_ntop`, an independent, unresolved cause. See `reviews/001-php-configure.md`.
+- PHP compilation, linking, startup, and execution remain unverified.
 - No porting patches have been accepted. No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
