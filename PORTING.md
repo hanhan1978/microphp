@@ -137,20 +137,42 @@
   unaffected by this cause but still fails on the already-known,
   independent `syslog.h` constants gap (reviews/008). See
   `reviews/009-fix-int32-conflict.md`.
-- Configure success is not compilation, linking, or execution success. 33
+- Stage 10 accepted an eighth patch, `patches/008-fix-syslog-constants.patch`,
+  resolving the `syslog.h` constants gap that independently blocked both
+  `main/main.c` (reviews/009) and `ext/standard/basic_functions.c`
+  (reviews/008). Root cause: this target has no `syslog.h`
+  (`HAVE_SYSLOG_H` unset, confirmed absent from the toolchain entirely), and
+  while `main/php_syslog.h` already guards the header include correctly, it
+  provided no fallback for the `LOG_*` priority constants themselves.
+  `ext/standard/basic_functions_arginfo.h` separately had an upstream
+  inconsistency: the `syslog()`/`openlog()`/`closelog()` *function*
+  registrations were already correctly gated by `HAVE_SYSLOG_H`, but the
+  `LOG_*` *constant* registrations a few lines below were not. Fix: define
+  the eight standard POSIX/RFC 3164 severity levels (`LOG_EMERG`=0 through
+  `LOG_DEBUG`=7) as a fallback in `php_syslog.h` — used by PHP core's own
+  generic error-severity classification regardless of real syslog
+  availability — guard the arginfo constant block to match its sibling
+  function-registration guard, and make
+  `php_syslog_str()`/`php_openlog()`/`php_closelog()` (in `main/php_syslog.c`)
+  no-ops instead of calling nonexistent libc functions (all three are
+  `void`-returning in the real API too, so a silent no-op is faithful, not
+  fabricated). **`main/main.c` and `ext/standard/basic_functions.c` now
+  compile cleanly.** See `reviews/010-fix-syslog-constants.md`.
+- Configure success is not compilation, linking, or execution success. 36
   individual object files have now been confirmed compiling in isolation
-  across all stages; no full `make` has succeeded. `sys/mman.h`, `syslog.h`
-  constants, the remaining `DIR`/`dirent` occurrences, and the deferred
-  FastCGI/socket-stream subsystem are all known, independent, not-yet-fixed
-  causes.
+  across all stages; no full `make` has succeeded. `sys/mman.h`, the
+  remaining `DIR`/`dirent` occurrences, and the deferred FastCGI/
+  socket-stream subsystem are the last known, independent, not-yet-fixed
+  causes from the reviews/007 survey.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 7 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 8 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
   `patches/005-disable-dir-family.patch`,
   `patches/006-disable-network-sweep.patch`,
-  `patches/007-fix-int32-conflict.patch`. No optional PHP features are
+  `patches/007-fix-int32-conflict.patch`,
+  `patches/008-fix-syslog-constants.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in

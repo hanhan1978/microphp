@@ -6,3 +6,4 @@
 005-disable-dir-family.patch
 006-disable-network-sweep.patch
 007-fix-int32-conflict.patch
+008-fix-syslog-constants.patch

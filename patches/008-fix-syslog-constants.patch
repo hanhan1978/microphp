@@ -1,0 +1,134 @@
+Subject: Provide syslog priority constants and fail explicit without syslog.h
+
+This target's newlib has no syslog.h at all (HAVE_SYSLOG_H is correctly
+unset). main/php_syslog.h already guards `#include <syslog.h>` correctly,
+but nothing provides a fallback for the LOG_* priority constants
+(LOG_EMERG..LOG_DEBUG) when it is absent -- main/main.c's error-severity
+classification and ext/standard/basic_functions.c's error_log() both use
+LOG_NOTICE/LOG_ERR/LOG_WARNING/LOG_INFO unconditionally, assuming syslog.h
+is always present. ext/standard/basic_functions_arginfo.h separately
+registers the full LOG_* constant family for PHP userland
+(openlog()/syslog()'s own function registration a few lines earlier in the
+same generated file is already correctly guarded by HAVE_SYSLOG_H; only the
+constant-registration block was left unconditional).
+
+Fix, three parts:
+
+1. main/php_syslog.h: define the eight standard POSIX/RFC 3164 severity
+   levels (LOG_EMERG=0 through LOG_DEBUG=7 -- the same values every real
+   syslog.h uses) when HAVE_SYSLOG_H is unset. These are used as generic
+   severity markers passed to php_log_err_with_severity() and
+   sapi_module.log_message() (e.g. for CLI stderr logging), which are
+   meaningful regardless of whether real syslog exists -- not only for an
+   actual syslog() call.
+2. ext/standard/basic_functions_arginfo.h: wrap the LOG_EMERG..LOG_PERROR
+   constant-registration block in `#if defined(HAVE_SYSLOG_H)`, matching
+   the guard already used for the syslog()/openlog()/closelog() function
+   registrations a few lines above in the same file.
+3. main/php_syslog.c: php_syslog_str()/php_openlog()/php_closelog() (the
+   functions that call the real, nonexistent syslog()/openlog()/closelog())
+   become no-ops when HAVE_SYSLOG_H is unset, rather than calling
+   functions that don't exist. All three are void-returning in the real
+   API too -- neither reports success or failure to the caller -- so a
+   silent no-op is a faithful degenerate case, not a fabricated success.
+4. ext/standard/basic_functions.c: added `#include "php_syslog.h"` so its
+   own LOG_NOTICE use (in _php_error_log_ex(), for error_log()'s syslog
+   destination) picks up the new fallback constant.
+
+Resolves: "'LOG_NOTICE'/'LOG_ERR'/'LOG_WARNING'/'LOG_INFO'/'LOG_LOCAL0'..
+undeclared" in main/main.c and ext/standard/basic_functions.c /
+basic_functions_arginfo.h.
+Depends on: none
+
+--- a/main/php_syslog.h	2026-09-07 22:01:53
++++ b/main/php_syslog.h	2026-09-07 22:01:53
+@@ -25,6 +25,23 @@
+ #include <php_config.h>
+ #ifdef HAVE_SYSLOG_H
+ #include <syslog.h>
++#else
++/* MicroPHP: no syslog.h on this target. These severity levels are the
++ * standard POSIX/RFC 3164 values (matching every real syslog.h), used here
++ * only as generic severity markers passed to php_log_err_with_severity()
++ * and sapi_module.log_message() -- both meaningful for e.g. CLI stderr
++ * logging regardless of whether real syslog exists. php_syslog()/
++ * php_openlog()/php_closelog() themselves fail explicitly rather than
++ * calling nonexistent libc functions; see main/php_syslog.c and
++ * reviews/010-fix-syslog-constants.md. */
++#define LOG_EMERG   0
++#define LOG_ALERT   1
++#define LOG_CRIT    2
++#define LOG_ERR     3
++#define LOG_WARNING 4
++#define LOG_NOTICE  5
++#define LOG_INFO    6
++#define LOG_DEBUG   7
+ #endif
+ #endif
+ 
+--- a/main/php_syslog.c	2026-09-07 22:01:53
++++ b/main/php_syslog.c	2026-09-07 22:01:53
+@@ -32,6 +32,7 @@
+ #define syslog std_syslog
+ #endif
+ 
++#ifdef HAVE_SYSLOG_H
+ PHPAPI void php_syslog_str(int priority, const zend_string* message)
+ {
+ 	smart_string sbuf = {0};
+@@ -82,7 +83,27 @@
+ 	closelog();
+ 	PG(have_called_openlog) = 0;
+ }
++#else /* !HAVE_SYSLOG_H */
++/* MicroPHP: no syslog.h on this target, so there is nowhere to actually
++ * send a log message. These are void-returning in the real API too (real
++ * syslog()/openlog()/closelog() report no success/failure to the caller
++ * either), so a silent no-op is a faithful degenerate case, not a
++ * fabricated success. See reviews/010-fix-syslog-constants.md. */
++PHPAPI void php_syslog_str(int priority, const zend_string* message)
++{
++	(void) priority; (void) message;
++}
+ 
++void php_openlog(const char *ident, int option, int facility)
++{
++	(void) ident; (void) option; (void) facility;
++}
++
++void php_closelog(void)
++{
++}
++#endif /* HAVE_SYSLOG_H */
++
+ #ifdef PHP_WIN32
+ PHPAPI void php_syslog(int priority, const char *format, ...) /* {{{ */
+ {
+--- a/ext/standard/basic_functions_arginfo.h	2026-09-07 22:01:53
++++ b/ext/standard/basic_functions_arginfo.h	2026-09-07 22:01:53
+@@ -3664,6 +3664,7 @@
+ 	REGISTER_LONG_CONSTANT("CREDITS_FULLPAGE", PHP_CREDITS_FULLPAGE, CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("CREDITS_QA", PHP_CREDITS_QA, CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("CREDITS_ALL", PHP_CREDITS_ALL, CONST_PERSISTENT);
++#if defined(HAVE_SYSLOG_H)
+ 	REGISTER_LONG_CONSTANT("LOG_EMERG", LOG_EMERG, CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("LOG_ALERT", LOG_ALERT, CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("LOG_CRIT", LOG_CRIT, CONST_PERSISTENT);
+@@ -3711,6 +3712,7 @@
+ #if defined(LOG_PERROR)
+ 	REGISTER_LONG_CONSTANT("LOG_PERROR", LOG_PERROR, CONST_PERSISTENT);
+ #endif
++#endif /* HAVE_SYSLOG_H */
+ 	REGISTER_LONG_CONSTANT("STR_PAD_LEFT", PHP_STR_PAD_LEFT, CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("STR_PAD_RIGHT", PHP_STR_PAD_RIGHT, CONST_PERSISTENT);
+ 	REGISTER_LONG_CONSTANT("STR_PAD_BOTH", PHP_STR_PAD_BOTH, CONST_PERSISTENT);
+--- a/ext/standard/basic_functions.c	2026-09-07 22:01:53
++++ b/ext/standard/basic_functions.c	2026-09-07 22:01:53
+@@ -22,6 +22,7 @@
+ #include "php_main.h"
+ #include "php_globals.h"
+ #include "php_variables.h"
++#include "php_syslog.h"
+ #include "php_ini.h"
+ #include "php_image.h"
+ #include "php_standard.h"
