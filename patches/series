@@ -2,3 +2,4 @@
 001-configure-optional-inet-functions.patch
 002-zend-optional-sigsetjmp.patch
 003-zend-virtual-cwd-optional-dirent.patch
+004-disable-network-core.patch

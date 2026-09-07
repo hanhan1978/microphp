@@ -51,14 +51,39 @@
   all still reference `DIR`/`opendir`/`readdir`/`closedir` unconditionally and
   remain separate, not-yet-reached compile failures. See
   `reviews/004-php-compile-first-pass.md`.
+- Stage 5 (tasks/003) accepted a fourth patch, `patches/004-disable-network-core.patch`,
+  carrying out the reviews/002 decision: `main/network.c`'s BSD-sockets-dependent
+  code is now disabled. Method: applied only an include-guard fix first
+  (`netinet/in.h`/`netdb.h`/`netinet/tcp.h` now require `HAVE_SYS_SOCKET_H`,
+  matching sibling guards already in the same files) and recompiled to get the
+  *actual*, complete error list empirically, rather than guessing scope from
+  reading the file — this showed exactly 13 functions
+  (`php_network_freeaddresses`, `php_network_getaddresses`,
+  `php_network_connect_socket(_to_host)`, `php_network_bind_socket_to_local_addr`,
+  `php_network_parse_network_address_with_port`,
+  `php_network_populate_name_from_sockaddr`, `php_network_get_peer_name`,
+  `php_network_get_sock_name`, `php_network_accept_incoming`, `php_any_addr`,
+  `php_sockaddr_size`, `php_network_gethostbyname`) genuinely need
+  `struct sockaddr`/`AF_INET`/`socket()`/etc.; each now fails explicitly with
+  its own real error-return value when `HAVE_SYS_SOCKET_H` is unset, no
+  fabricated success. Confirmed **not** needed for
+  `_php_stream_sock_open_from_socket`, `_php_stream_sock_open_host`,
+  `php_socket_strerror`, `php_socket_error_str`, `php_set_sock_blocking`,
+  `_php_emit_fd_setsize_warning`, `php_poll2` — none reference a BSD-sockets
+  type, so they were left untouched. **`main/network.c` now compiles with
+  zero warnings or errors.** See `reviews/005-disable-network-core.md`.
 - Configure success is not compilation, linking, or execution success. Only two
   individual object files (`Zend/zend.lo`, `main/network.lo`) have been
   compiled in isolation to isolate causes; no full `make` has been attempted.
+  The separate `DIR`/`opendir`/`readdir`/`closedir` family (reviews/004:
+  `Zend/zend_virtual_cwd.c`, `main/streams/plain_wrapper.c`, `main/php_glob.c`,
+  `main/php_scandir.c`) is still unresolved.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 3 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 4 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
-  `patches/003-zend-virtual-cwd-optional-dirent.patch`. No optional PHP
-  features are promised yet.
+  `patches/003-zend-virtual-cwd-optional-dirent.patch`,
+  `patches/004-disable-network-core.patch`. No optional PHP features are
+  promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

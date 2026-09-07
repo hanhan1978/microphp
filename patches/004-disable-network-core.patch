@@ -1,0 +1,285 @@
+Subject: Disable main/network.c's BSD sockets dependency
+
+Bare-metal newlib targets (Raspberry Pi Pico 2 W / RP2350) have none of
+sys/socket.h, netinet/in.h, netdb.h, arpa/inet.h. main/network.c (PHP core,
+always built) and main/php_network.h both include netinet/in.h, netdb.h, and
+netinet/tcp.h unconditionally on any non-Windows target, with no HAVE_*
+guard, unlike the sibling includes in the same blocks (sys/socket.h,
+arpa/inet.h) which already are guarded. This is the same class of upstream
+oversight already found and fixed for sigsetjmp (patches/002) and DIR
+(patches/003): an implicit assumption that every non-Windows target has the
+full POSIX header set.
+
+Beyond the includes, thirteen functions in main/network.c unconditionally use
+struct sockaddr/sockaddr_in/sockaddr_in6, AF_INET/AF_INET6/AF_UNIX,
+socket()/connect()/bind()/accept()/getsockopt()/getpeername()/getsockname(),
+inet_ntop()/inet_pton(), htons()/htonl()/ntohs(), and struct hostent /
+gethostbyname(). None of this can work without a real BSD sockets
+implementation, which this target does not have and will not have until
+Milestone 5 (PLAN.md) at the earliest.
+
+As decided in reviews/002, this is disabled via a patch rather than emulated
+with a compatibility shim: each affected function keeps its exact upstream
+signature but fails explicitly with its own normal error-return value
+(-1, NULL, SOCK_ERR, FAILURE, or 0, matching what that same function already
+returns on error in the real implementation) when HAVE_SYS_SOCKET_H is unset.
+No function is left silently succeeding or returning fabricated data.
+
+_php_stream_sock_open_from_socket, _php_stream_sock_open_host,
+php_socket_strerror, php_socket_error_str, php_set_sock_blocking,
+_php_emit_fd_setsize_warning, and php_poll2 are NOT touched: none of them
+reference a BSD-sockets-only type or function (confirmed empirically by
+compiling with only the include-guard fix applied first — none of these
+appeared in the resulting error list), so disabling them would remove
+working, portable code for no reason.
+
+Resolves: "fatal error: netinet/in.h: No such file or directory" and the
+full chain of resulting "invalid use of undefined type 'struct sockaddr'" /
+"'AF_INET' undeclared" / etc. errors in main/network.c.
+Depends on: none
+
+--- a/main/php_network.h	2026-09-07 15:08:54
++++ b/main/php_network.h	2026-09-07 15:08:54
+@@ -22,7 +22,9 @@
+ #ifndef PHP_WIN32
+ # undef closesocket
+ # define closesocket close
+-# include <netinet/tcp.h>
++# ifdef HAVE_SYS_SOCKET_H
++#  include <netinet/tcp.h>
++# endif
+ #endif
+ 
+ #ifndef HAVE_SHUTDOWN
+--- a/main/network.c	2026-09-07 15:08:54
++++ b/main/network.c	2026-09-07 15:08:54
+@@ -52,12 +52,14 @@
+ 
+ 
+ #ifndef PHP_WIN32
++#ifdef HAVE_SYS_SOCKET_H
+ #include <netinet/in.h>
+ #include <netdb.h>
+ #ifdef HAVE_ARPA_INET_H
+ #include <arpa/inet.h>
+ #endif
+ #endif
++#endif
+ 
+ #include "php_network.h"
+ 
+@@ -128,6 +130,16 @@
+ /* }}} */
+ # endif
+ #endif
++
++/* MicroPHP: this target has no BSD sockets (no sys/socket.h, netinet/in.h,
++ * netdb.h, arpa/inet.h). The functions below through php_sockaddr_size() all
++ * require struct sockaddr/AF_INET/socket()/connect()/etc., which do not
++ * exist here. Networking is out of scope until Milestone 5 (PLAN.md); each
++ * disabled function below fails explicitly with its own normal error return
++ * value rather than compiling out or pretending to succeed. See
++ * reviews/002-disable-network-configure-requirement.md and
++ * reviews/005-disable-network-core.md. */
++#ifdef HAVE_SYS_SOCKET_H
+ 
+ /* {{{ php_network_freeaddresses */
+ PHPAPI void php_network_freeaddresses(struct sockaddr **sal)
+@@ -1037,7 +1049,183 @@
+ 	}
+ }
+ /* }}} */
++
++#else /* !HAVE_SYS_SOCKET_H */
++
++/* No BSD sockets on this target: every function below fails explicitly with
++ * its own normal error return value. None of these are ever reached from a
++ * working code path yet (nothing on this target can create a real socket),
++ * so this is a documented gap, not emulated network behavior. */
++
++PHPAPI void php_network_freeaddresses(struct sockaddr **sal)
++{
++	(void) sal;
++}
++
++PHPAPI int php_network_getaddresses(const char *host, int socktype, struct sockaddr ***sal, zend_string **error_string)
++{
++	(void) host; (void) socktype; (void) sal;
++	if (error_string) {
++		*error_string = strpprintf(0, "Networking is not available on this build");
++	}
++	return 0;
++}
+ 
++PHPAPI int php_network_connect_socket(php_socket_t sockfd,
++		const struct sockaddr *addr,
++		socklen_t addrlen,
++		int asynchronous,
++		struct timeval *timeout,
++		zend_string **error_string,
++		int *error_code)
++{
++	(void) sockfd; (void) addr; (void) addrlen; (void) asynchronous; (void) timeout;
++	if (error_string) {
++		*error_string = strpprintf(0, "Networking is not available on this build");
++	}
++	if (error_code) {
++		*error_code = ENOSYS;
++	}
++	return -1;
++}
++
++PHPAPI php_socket_t php_network_bind_socket_to_local_addr(const char *host, unsigned port,
++		int socktype, long sockopts, zend_string **error_string, int *error_code
++		)
++{
++	(void) host; (void) port; (void) socktype; (void) sockopts;
++	if (error_string) {
++		*error_string = strpprintf(0, "Networking is not available on this build");
++	}
++	if (error_code) {
++		*error_code = ENOSYS;
++	}
++	return SOCK_ERR;
++}
++
++PHPAPI php_socket_t php_network_connect_socket_to_host(const char *host, unsigned short port,
++		int socktype, int asynchronous, struct timeval *timeout, zend_string **error_string,
++		int *error_code, const char *bindto, unsigned short bindport, long sockopts
++		)
++{
++	(void) host; (void) port; (void) socktype; (void) asynchronous; (void) timeout;
++	(void) bindto; (void) bindport; (void) sockopts;
++	if (error_string) {
++		*error_string = strpprintf(0, "Networking is not available on this build");
++	}
++	if (error_code) {
++		*error_code = ENOSYS;
++	}
++	return SOCK_ERR;
++}
++
++PHPAPI php_socket_t php_network_accept_incoming(php_socket_t srvsock,
++		zend_string **textaddr,
++		struct sockaddr **addr,
++		socklen_t *addrlen,
++		struct timeval *timeout,
++		zend_string **error_string,
++		int *error_code,
++		int tcp_nodelay
++		)
++{
++	(void) srvsock; (void) timeout; (void) tcp_nodelay;
++	if (textaddr) {
++		*textaddr = NULL;
++	}
++	if (addr) {
++		*addr = NULL;
++	}
++	if (addrlen) {
++		*addrlen = 0;
++	}
++	if (error_string) {
++		*error_string = strpprintf(0, "Networking is not available on this build");
++	}
++	if (error_code) {
++		*error_code = ENOSYS;
++	}
++	return SOCK_ERR;
++}
++
++PHPAPI int php_network_get_sock_name(php_socket_t sock,
++		zend_string **textaddr,
++		struct sockaddr **addr,
++		socklen_t *addrlen
++		)
++{
++	(void) sock;
++	if (textaddr) {
++		*textaddr = NULL;
++	}
++	if (addr) {
++		*addr = NULL;
++	}
++	if (addrlen) {
++		*addrlen = 0;
++	}
++	return -1;
++}
++
++PHPAPI int php_network_get_peer_name(php_socket_t sock,
++		zend_string **textaddr,
++		struct sockaddr **addr,
++		socklen_t *addrlen
++		)
++{
++	(void) sock;
++	if (textaddr) {
++		*textaddr = NULL;
++	}
++	if (addr) {
++		*addr = NULL;
++	}
++	if (addrlen) {
++		*addrlen = 0;
++	}
++	return -1;
++}
++
++PHPAPI void php_network_populate_name_from_sockaddr(
++		struct sockaddr *sa, socklen_t sl,
++		zend_string **textaddr,
++		struct sockaddr **addr,
++		socklen_t *addrlen
++		)
++{
++	(void) sa; (void) sl;
++	if (textaddr) {
++		*textaddr = NULL;
++	}
++	if (addr) {
++		*addr = NULL;
++	}
++	if (addrlen) {
++		*addrlen = 0;
++	}
++}
++
++PHPAPI zend_result php_network_parse_network_address_with_port(const char *addr,
++		size_t addrlen, struct sockaddr *sa, socklen_t *sl)
++{
++	(void) addr; (void) addrlen; (void) sa; (void) sl;
++	return FAILURE;
++}
++
++PHPAPI void php_any_addr(int family, php_sockaddr_storage *addr, unsigned short port)
++{
++	(void) family; (void) port;
++	memset(addr, 0, sizeof(php_sockaddr_storage));
++}
++
++PHPAPI socklen_t php_sockaddr_size(php_sockaddr_storage *addr)
++{
++	(void) addr;
++	return 0;
++}
++
++#endif /* HAVE_SYS_SOCKET_H */
++
+ #ifdef PHP_WIN32
+ char *php_socket_strerror_s(long err, char *buf, size_t bufsize)
+ {
+@@ -1408,7 +1596,12 @@
+ #endif
+ 
+ PHPAPI struct hostent*	php_network_gethostbyname(const char *name) {
+-#if !defined(HAVE_GETHOSTBYNAME_R)
++#ifndef HAVE_SYS_SOCKET_H
++	/* MicroPHP: no netdb.h / struct hostent on this target. See
++	 * reviews/005-disable-network-core.md. */
++	(void) name;
++	return NULL;
++#elif !defined(HAVE_GETHOSTBYNAME_R)
+ 	return gethostbyname(name);
+ #else
+ 	if (FG(tmp_host_buf)) {
