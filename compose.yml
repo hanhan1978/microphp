@@ -1,0 +1,16 @@
+services:
+  builder:
+    build: .
+    image: microphp-builder:bootstrap
+    working_dir: /work
+    user: "${MICROPHP_UID:-1000}:${MICROPHP_GID:-1000}"
+    environment:
+      PICO_SDK_PATH: /opt/pico-sdk
+      GIT_CONFIG_COUNT: "2"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: /opt/pico-sdk
+      GIT_CONFIG_KEY_1: safe.directory
+      GIT_CONFIG_VALUE_1: /opt/pico-sdk/lib/tinyusb
+    volumes:
+      - .:/work
+    network_mode: none

@@ -1,0 +1,5 @@
+/build/
+/logs/
+/.env
+*.swp
+.DS_Store

@@ -1,0 +1,3 @@
+# Local alias; this reuses the already installed weights.
+FROM gpt-oss:20b
+PARAMETER num_ctx 65536
