@@ -3,3 +3,4 @@
 002-zend-optional-sigsetjmp.patch
 003-zend-virtual-cwd-optional-dirent.patch
 004-disable-network-core.patch
+005-disable-dir-family.patch

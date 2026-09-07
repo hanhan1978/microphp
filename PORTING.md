@@ -72,17 +72,35 @@
   `_php_emit_fd_setsize_warning`, `php_poll2` — none reference a BSD-sockets
   type, so they were left untouched. **`main/network.c` now compiles with
   zero warnings or errors.** See `reviews/005-disable-network-core.md`.
-- Configure success is not compilation, linking, or execution success. Only two
-  individual object files (`Zend/zend.lo`, `main/network.lo`) have been
-  compiled in isolation to isolate causes; no full `make` has been attempted.
-  The separate `DIR`/`opendir`/`readdir`/`closedir` family (reviews/004:
-  `Zend/zend_virtual_cwd.c`, `main/streams/plain_wrapper.c`, `main/php_glob.c`,
-  `main/php_scandir.c`) is still unresolved.
+- Stage 6 (tasks/004) accepted a fifth patch, `patches/005-disable-dir-family.patch`,
+  disabling the `DIR`/`opendir`/`readdir`/`closedir` family found in
+  reviews/004: `Zend/zend_virtual_cwd.c`'s `virtual_opendir()` implementation,
+  `main/streams/plain_wrapper.c`'s plain-files directory stream wrapper,
+  `main/php_glob.c`'s bundled `glob()` (also missing `SSIZE_MAX`, given a
+  portable fallback), and `main/php_scandir.h`/`.c`'s `scandir()`/
+  `alphasort()` (the header now forward-declares `struct dirent` so its
+  declarations stay type-consistent with callers). Each disabled function
+  fails using its own real error-return contract (`NULL`/`0`/`-1` as
+  appropriate) — no fabricated directory entries. **All four target files
+  now compile cleanly**, confirmed via the official `apply-patches.sh` →
+  `build.sh prepare-php` pipeline. `ext/standard/dir.c` (the other caller of
+  `php_scandir.h`) was checked and is unaffected. This surfaced one new,
+  independent, not-yet-resolved cause: `main/php_ini.c`'s config-file-scan-
+  directory feature dereferences `struct dirent` fields directly and does not
+  compile with this patch alone — deliberately left unfixed, out of this
+  patch's scope. See `reviews/006-disable-dir-family.md`.
+- Configure success is not compilation, linking, or execution success. Seven
+  individual object files have now been compiled in isolation to isolate
+  causes (`Zend/zend.lo`, `Zend/zend_virtual_cwd.lo`, `main/network.lo`,
+  `main/streams/plain_wrapper.lo`, `main/php_glob.lo`, `main/php_scandir.lo`,
+  `ext/standard/dir.lo`); no full `make` has been attempted.
+  `main/php_ini.c` is the next known, independent compile blocker.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 4 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 5 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
-  `patches/004-disable-network-core.patch`. No optional PHP features are
+  `patches/004-disable-network-core.patch`,
+  `patches/005-disable-dir-family.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in

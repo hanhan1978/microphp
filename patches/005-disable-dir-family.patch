@@ -1,0 +1,273 @@
+Subject: Disable the DIR/opendir/readdir/closedir family
+
+Bare-metal newlib targets (Raspberry Pi Pico 2 W / RP2350) have no dirent.h
+(newlib's own dirent.h header exists but is a deliberate poison pill:
+including it emits "#error <dirent.h> not supported"; confirmed via
+configure, which correctly reports HAVE_DIRENT_H as unset). Four files,
+independent of the network gap (patches/004) and the DIR declaration gap
+(patches/003), each unconditionally reference DIR / struct dirent /
+opendir() / readdir() / closedir():
+
+- Zend/zend_virtual_cwd.c: virtual_opendir()'s own implementation (its
+  declaration in the header was already guarded by patches/003; the .c
+  implementation was deliberately left for this patch).
+- main/streams/plain_wrapper.c: the plain-files directory stream wrapper
+  (php_plain_files_dirstream_read/close/rewind, php_plain_files_dir_opener).
+- main/php_glob.c: PHP's bundled glob() directory-scanning implementation
+  (g_opendir, glob3). Also missing SSIZE_MAX (a POSIX limits.h macro this
+  target's libc does not define, unrelated to dirent but discovered while
+  fixing the same file).
+- main/php_scandir.c (and its header main/php_scandir.h): the scandir()/
+  alphasort() implementation.
+
+As with patches/004, this was scoped empirically: an include-guard-only fix
+was applied to each file first, recompiled, and only the resulting real
+error list determined what needed disabling — not a guess from reading the
+source. This is why, for example, Zend/zend_virtual_cwd.c's `lstat`/
+`readlink` implicit-declaration warnings and main/streams/plain_wrapper.c's
+`LOCK_SH`-family macro-redefinition and `VCWD_UTIME` implicit-declaration
+warnings were left untouched: they are warnings, not the blocking errors,
+and are unrelated pre-existing issues (out of scope for this patch).
+
+Each disabled function fails explicitly with its own function's real
+error-return contract:
+- Zend/zend_virtual_cwd.c's virtual_opendir(): removed entirely (matching
+  its declaration, already hidden by patches/003) rather than stubbed,
+  since nothing can call an undeclared function.
+- main/streams/plain_wrapper.c's php_plain_files_dir_opener(): kept (it is
+  referenced unconditionally by php_plain_files_wrapper's ops table) but
+  returns NULL, matching a real opendir() failure; its
+  read/close/rewind callbacks and their ops struct are omitted entirely
+  since nothing ever creates a stream that would use them.
+- main/php_glob.c's g_opendir(): removed entirely, matching its now-guarded
+  forward declaration. glob3(): kept but returns 0, mirroring upstream's own
+  existing "directory could not be opened" return value — even the
+  PHP_GLOB_ALTDIRFUNC caller-supplied-readdir path still dereferences struct
+  dirent fields inside glob3, so there is no partial path to preserve here.
+- main/php_scandir.h: struct dirent is now forward-declared (incomplete
+  type) when HAVE_DIRENT_H is unset, so php_scandir()/php_alphasort()'s
+  declared parameter types match their .c definitions consistently instead
+  of each accidentally creating its own distinct, parameter-list-scoped
+  "struct dirent" (a C rule that was producing "conflicting types" errors
+  in every caller, not just main/php_scandir.c itself).
+- main/php_scandir.c's php_scandir(): returns -1, matching its own
+  documented failure return (already used when opendir() itself fails).
+  php_alphasort(): returns 0 (neutral/no-op; it is only ever invoked by a
+  successful scandir(), which never happens here).
+
+Confirmed ext/standard/dir.c compiles unaffected by the php_scandir.h change
+(it never dereferences struct dirent directly). main/php_ini.c does NOT
+compile with this patch applied on its own: its config-file-scan-directory
+feature (`php_ini_scanned_path`) dereferences `namelist[i]->d_name` directly,
+which needs the complete struct dirent type, not just the forward
+declaration. This is a new, independent, not-yet-resolved failure, deliberately
+left out of this patch's scope — see reviews/006-disable-dir-family.md.
+
+Resolves: "unknown type name 'DIR'" / "invalid use of undefined type 'struct
+dirent'" / "'SSIZE_MAX' undeclared" / "conflicting types for 'php_scandir'"
+compile errors in the four files listed above.
+Depends on: patches/003-zend-virtual-cwd-optional-dirent.patch (reuses the
+same HAVE_DIRENT_H guard convention it introduced).
+
+--- a/Zend/zend_virtual_cwd.c	2026-09-07 15:34:52
++++ b/Zend/zend_virtual_cwd.c	2026-09-07 15:34:52
+@@ -1633,6 +1633,12 @@
+ DIR *opendir(const char *name);
+ #endif
+ 
++/* MicroPHP: DIR does not exist on this target (no dirent.h). The
++ * declaration in zend_virtual_cwd.h is already guarded the same way
++ * (patches/003); mirror that here instead of defining a function whose
++ * signature cannot even be spelled without DIR. See
++ * reviews/006-disable-dir-family.md. */
++#if defined(ZEND_WIN32) || defined(HAVE_DIRENT_H)
+ CWD_API DIR *virtual_opendir(const char *pathname) /* {{{ */
+ {
+ 	cwd_state new_state;
+@@ -1650,6 +1656,7 @@
+ 	return retval;
+ }
+ /* }}} */
++#endif
+ 
+ #ifdef ZEND_WIN32
+ CWD_API FILE *virtual_popen(const char *command, const char *type) /* {{{ */
+--- a/main/streams/plain_wrapper.c	2026-09-07 15:34:52
++++ b/main/streams/plain_wrapper.c	2026-09-07 15:34:52
+@@ -1062,6 +1062,14 @@
+ /* }}} */
+ 
+ /* {{{ plain files opendir/readdir implementation */
++/* MicroPHP: DIR does not exist on this target (no dirent.h). See
++ * reviews/006-disable-dir-family.md. php_plain_files_dir_opener() is kept
++ * (with a stub body) since it is referenced unconditionally from
++ * php_plain_files_wrapper's ops table below; the read/close/rewind
++ * callbacks and their ops struct are only needed to service a stream this
++ * opener never actually creates on this target, so they are omitted
++ * entirely rather than stubbed. */
++#if defined(ZEND_WIN32) || defined(HAVE_DIRENT_H)
+ static ssize_t php_plain_files_dirstream_read(php_stream *stream, char *buf, size_t count)
+ {
+ 	DIR *dir = (DIR*)stream->abstract;
+@@ -1145,6 +1153,17 @@
+ 
+ 	return stream;
+ }
++#else /* !defined(ZEND_WIN32) && !defined(HAVE_DIRENT_H) */
++static php_stream *php_plain_files_dir_opener(php_stream_wrapper *wrapper, const char *path, const char *mode,
++		int options, zend_string **opened_path, php_stream_context *context STREAMS_DC)
++{
++	if (options & STREAM_USE_GLOB_DIR_OPEN) {
++		return php_glob_stream_wrapper.wops->dir_opener((php_stream_wrapper*)&php_glob_stream_wrapper, path, mode, options, opened_path, context STREAMS_REL_CC);
++	}
++
++	return NULL;
++}
++#endif
+ /* }}} */
+ 
+ /* {{{ php_stream_fopen */
+--- a/main/php_glob.c	2026-09-07 15:34:52
++++ b/main/php_glob.c	2026-09-07 15:34:52
+@@ -94,7 +94,9 @@
+ #include <ctype.h>
+ #ifndef PHP_WIN32
+ #include <sys/param.h>
++#ifdef HAVE_DIRENT_H
+ #include <dirent.h>
++#endif
+ #include <pwd.h>
+ #include <unistd.h>
+ #endif
+@@ -104,6 +106,12 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++
++#ifndef SSIZE_MAX
++/* MicroPHP: this target's limits.h has no SSIZE_MAX. See
++ * reviews/006-disable-dir-family.md. */
++# define SSIZE_MAX ((ssize_t)(SIZE_MAX / 2))
++#endif
+ 
+ #include "charclass.h"
+ 
+@@ -219,7 +227,9 @@
+ static int	 compare_gps(const void *, const void *);
+ static int	 g_Ctoc(const Char *, char *, size_t);
+ static int	 g_lstat(Char *, zend_stat_t *, php_glob_t *);
++#ifdef HAVE_DIRENT_H
+ static DIR	*g_opendir(Char *, php_glob_t *);
++#endif
+ static Char	*g_strchr(const Char *, int);
+ static int	 g_strncmp(const Char *, const char *, size_t);
+ static int	 g_stat(Char *, zend_stat_t *, php_glob_t *);
+@@ -769,6 +779,14 @@
+ 	/* NOTREACHED */
+ }
+ 
++/* MicroPHP: struct dirent does not exist on this target (no dirent.h), so
++ * glob3 cannot scan real directories, even via the PHP_GLOB_ALTDIRFUNC path
++ * (it still dereferences struct dirent fields regardless of which readdir
++ * implementation supplies them). Disabled entirely; the stub mirrors
++ * upstream's own "directory could not be opened" return value (0, i.e. no
++ * matches from this branch, not an error). See
++ * reviews/006-disable-dir-family.md. */
++#ifdef HAVE_DIRENT_H
+ static int glob3(Char *pathbuf, Char *pathbuf_last, Char *pathend, Char *pathend_last, Char *pattern, Char *restpattern, Char *restpattern_last, php_glob_t *pglob, struct glob_lim *limitp)
+ {
+ 	struct dirent *dp;
+@@ -849,7 +867,16 @@
+ 	else
+ 		closedir(dirp);
+ 	return(err);
++}
++#else
++static int glob3(Char *pathbuf, Char *pathbuf_last, Char *pathend, Char *pathend_last, Char *pattern, Char *restpattern, Char *restpattern_last, php_glob_t *pglob, struct glob_lim *limitp)
++{
++	(void) pathbuf; (void) pathbuf_last; (void) pathend; (void) pathend_last;
++	(void) pattern; (void) restpattern; (void) restpattern_last; (void) pglob;
++	(void) limitp;
++	return 0;
+ }
++#endif /* HAVE_DIRENT_H */
+ 
+ 
+ /*
+@@ -1059,6 +1086,7 @@
+ 	}
+ }
+ 
++#ifdef HAVE_DIRENT_H
+ static DIR *g_opendir(Char *str, php_glob_t *pglob)
+ {
+ 	char buf[PATH_MAX];
+@@ -1075,6 +1103,7 @@
+ 
+ 	return(opendir(buf));
+ }
++#endif /* HAVE_DIRENT_H */
+ 
+ static int g_lstat(Char *fn, zend_stat_t *sb, php_glob_t *pglob)
+ {
+--- a/main/php_scandir.h	2026-09-07 15:34:52
++++ b/main/php_scandir.h	2026-09-07 15:34:52
+@@ -29,6 +29,16 @@
+ 
+ #ifdef HAVE_DIRENT_H
+ #include <dirent.h>
++#else
++/* MicroPHP: no dirent.h on this target. Forward-declare struct dirent so
++ * php_scandir()/php_alphasort() keep one consistent (incomplete) type
++ * between this header and any caller, instead of each function declaration
++ * accidentally creating its own distinct, parameter-list-scoped "struct
++ * dirent" (the C rule that causes "conflicting types" between this
++ * declaration and the .c definition). Only pointers to this type are ever
++ * used outside main/php_scandir.c; nothing dereferences it. See
++ * reviews/006-disable-dir-family.md. */
++struct dirent;
+ #endif
+ 
+ #ifdef HAVE_SCANDIR
+--- a/main/php_scandir.c	2026-09-07 15:34:52
++++ b/main/php_scandir.c	2026-09-07 15:34:52
+@@ -42,13 +42,26 @@
+ 
+ #include <string.h>
+ 
++/* MicroPHP: struct dirent does not exist on this target (no dirent.h), so
++ * neither function below can do real work; each fails/no-ops in a way that
++ * matches its own documented failure contract rather than dereferencing an
++ * incomplete type. See reviews/006-disable-dir-family.md. */
++#ifdef HAVE_DIRENT_H
+ PHPAPI int php_alphasort(const struct dirent **a, const struct dirent **b)
+ {
+ 	return strcoll((*a)->d_name,(*b)->d_name);
+ }
++#else
++PHPAPI int php_alphasort(const struct dirent **a, const struct dirent **b)
++{
++	(void) a; (void) b;
++	return 0;
++}
++#endif /* HAVE_DIRENT_H */
+ #endif /* HAVE_ALPHASORT */
+ 
+ #ifndef HAVE_SCANDIR
++#ifdef HAVE_DIRENT_H
+ PHPAPI int php_scandir(const char *dirname, struct dirent **namelist[], int (*selector) (const struct dirent *entry), int (*compare) (const struct dirent **a, const struct dirent **b))
+ {
+ 	DIR *dirp = NULL;
+@@ -116,4 +129,11 @@
+ 	closedir(dirp);
+ 	return -1;
+ }
+-#endif
++#else
++PHPAPI int php_scandir(const char *dirname, struct dirent **namelist[], int (*selector) (const struct dirent *entry), int (*compare) (const struct dirent **a, const struct dirent **b))
++{
++	(void) dirname; (void) namelist; (void) selector; (void) compare;
++	return -1;
++}
++#endif /* HAVE_DIRENT_H */
++#endif /* HAVE_SCANDIR */
