@@ -18,6 +18,9 @@ case "$stage" in
     prepare-php)
         ./scripts/apply-patches.sh
         (cd build/php-src && ./buildconf --force) 2>&1 | tee logs/php-buildconf.log
+        export CC=arm-none-eabi-gcc
+        export CXX=arm-none-eabi-g++
+        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --enable-maintainer-zts --disable-libxml) 2>&1 | tee logs/php-configure.log
         ;;
     php)
         if [[ ! -x platform/pico/build-php.sh ]]; then
