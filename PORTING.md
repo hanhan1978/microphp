@@ -24,9 +24,24 @@
   now fails later on `sigsetjmp` (Zend fiber support, unrelated to
   networking), an independent, unresolved cause. See
   `reviews/002-disable-network-configure-requirement.md`.
+- Stage 3 accepted a second patch, `patches/002-zend-optional-sigsetjmp.patch`:
+  `Zend/Zend.m4` no longer hard-fails when `sigsetjmp` is absent; it defines
+  `HAVE_SIGSETJMP` on success instead, and `Zend/zend_portability.h`'s
+  `SETJMP`/`LONGJMP`/`JMP_BUF` selection now checks that define rather than
+  assuming every non-Windows target has `sigsetjmp`. Safe because the call
+  site uses `sigsetjmp(a, 0)` (no signal mask save/restore), making it already
+  functionally identical to plain `setjmp`/`longjmp` — the same fallback Zend
+  already uses on `ZEND_WIN32`, just generalized. **`docker compose run --rm
+  builder ./scripts/build.sh prepare-php` now exits 0**: cross-configure is
+  fully reproducible and green. See `reviews/003-zend-optional-sigsetjmp.md`.
+- Configure success is not compilation, linking, or execution success. Actual
+  compilation (`make`) has not been attempted. `main/network.c`'s unconditional
+  BSD sockets usage (stage 2) is expected to surface as the first compile
+  error once that is attempted; it is not yet disabled.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 1 porting patch accepted (`patches/001-configure-optional-inet-functions.patch`).
-  No optional PHP features are promised yet.
+- 2 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  `patches/002-zend-optional-sigsetjmp.patch`. No optional PHP features are
+  promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

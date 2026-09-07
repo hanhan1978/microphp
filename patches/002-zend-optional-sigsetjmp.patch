@@ -1,0 +1,54 @@
+Subject: Fall back to plain setjmp/longjmp when sigsetjmp is unavailable
+
+Zend/Zend.m4 unconditionally aborted configure when sigsetjmp could not be
+found as either a linkable function or a macro. Bare-metal newlib targets
+(Raspberry Pi Pico 2 W / RP2350) have no sigsetjmp/siglongjmp at all.
+
+Zend/zend_portability.h already falls back from sigsetjmp/siglongjmp to plain
+setjmp/longjmp on ZEND_WIN32, for the same underlying reason (Windows has no
+sigsetjmp either). The call site uses sigsetjmp(a, 0) — savesigs=0, meaning
+the signal mask is never saved or restored — so on every platform this is
+already functionally identical to plain setjmp/longjmp; the only remaining
+job of the Windows fallback is portability. This patch generalizes that same,
+already-proven fallback so it also applies here: Zend.m4 now defines
+HAVE_SIGSETJMP when found instead of hard-failing when it is missing, and
+zend_portability.h consults that define instead of assuming every non-Windows
+target has sigsetjmp.
+
+Resolves: "configure: error: Required sigsetjmp not found."
+Depends on: none
+
+--- a/Zend/Zend.m4
++++ b/Zend/Zend.m4
+@@ -160,10 +160,17 @@
+ dnl
+ dnl Check for sigsetjmp. If sigsetjmp is defined as a macro, use AC_CHECK_DECL
+ dnl as a fallback since AC_CHECK_FUNC cannot detect macros.
++dnl MicroPHP: newlib bare-metal targets have no sigsetjmp/siglongjmp. Zend
++dnl already falls back to plain setjmp/longjmp on ZEND_WIN32 for the same
++dnl reason; extend that fallback to any target without sigsetjmp instead of
++dnl hard-failing configure.
+ dnl
+-AC_CHECK_FUNC([sigsetjmp],,
+-  [AC_CHECK_DECL([sigsetjmp],,
+-    [AC_MSG_FAILURE([Required sigsetjmp not found.])],
++AC_CHECK_FUNC([sigsetjmp],
++  [AC_DEFINE([HAVE_SIGSETJMP], [1],
++    [Define to 1 if you have the 'sigsetjmp' function or macro.])],
++  [AC_CHECK_DECL([sigsetjmp],
++    [AC_DEFINE([HAVE_SIGSETJMP], [1],
++      [Define to 1 if you have the 'sigsetjmp' function or macro.])],,
+     [#include <setjmp.h>])])
+
+ ZEND_CHECK_STACK_DIRECTION
+--- a/Zend/zend_portability.h
++++ b/Zend/zend_portability.h
+@@ -424,7 +424,7 @@
+ # define XtOffsetOf(s_type, field) offsetof(s_type, field)
+ #endif
+
+-#ifndef ZEND_WIN32
++#if !defined(ZEND_WIN32) && defined(HAVE_SIGSETJMP)
+ # define SETJMP(a) sigsetjmp(a, 0)
+ # define LONGJMP(a,b) siglongjmp(a, b)
+ # define JMP_BUF sigjmp_buf

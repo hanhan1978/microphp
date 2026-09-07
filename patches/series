@@ -1,2 +1,3 @@
 # One patch filename per line, applied in this order.
 001-configure-optional-inet-functions.patch
+002-zend-optional-sigsetjmp.patch
