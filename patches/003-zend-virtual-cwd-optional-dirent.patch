@@ -1,0 +1,39 @@
+Subject: Do not declare virtual_opendir() where DIR does not exist
+
+Zend/zend_virtual_cwd.h declares `CWD_API DIR *virtual_opendir(const char *)`
+unconditionally. This header is transitively included by main/php.h, which is
+included by essentially every PHP core source file (confirmed: both
+Zend/zend.c and main/network.c fail to compile on this alone, with
+"unknown type name 'DIR'").
+
+The rest of the same header already guards `#include <dirent.h>` behind
+`HAVE_DIRENT_H` (POSIX) or provides Windows' own DIR via win32/readdir.h
+(ZEND_WIN32) — but this one declaration was left outside both guards, an
+implicit upstream assumption that every non-Windows target has dirent.h.
+Bare-metal newlib targets (Raspberry Pi Pico 2 W / RP2350) do not: this
+target's `HAVE_DIRENT_H` is unset (confirmed via configure).
+
+This patch only guards the header declaration so the DIR type is not
+referenced where it does not exist. It does not touch the implementation in
+Zend/zend_virtual_cwd.c or its caller in main/streams/plain_wrapper.c (and
+main/php_glob.c, main/php_scandir.c also reference DIR unconditionally) —
+those are separate translation units with their own, not-yet-reached compile
+errors, left for a later patch so this one stays a single semantic unit
+(same discipline as patches/001 for main/network.c). Directory listing is out
+of scope until Milestone 3 (filesystem support) regardless.
+
+Resolves: "unknown type name 'DIR'" in Zend/zend_virtual_cwd.h, blocking
+compilation of every PHP core source file that includes main/php.h.
+Depends on: none
+
+--- a/Zend/zend_virtual_cwd.h
++++ b/Zend/zend_virtual_cwd.h
+@@ -191,7 +191,9 @@
+ CWD_API int virtual_unlink(const char *path);
+ CWD_API int virtual_mkdir(const char *pathname, mode_t mode);
+ CWD_API int virtual_rmdir(const char *pathname);
++#if defined(ZEND_WIN32) || defined(HAVE_DIRENT_H)
+ CWD_API DIR *virtual_opendir(const char *pathname);
++#endif
+ CWD_API FILE *virtual_popen(const char *command, const char *type);
+ CWD_API int virtual_access(const char *pathname, int mode);

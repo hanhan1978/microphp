@@ -34,14 +34,31 @@
   already uses on `ZEND_WIN32`, just generalized. **`docker compose run --rm
   builder ./scripts/build.sh prepare-php` now exits 0**: cross-configure is
   fully reproducible and green. See `reviews/003-zend-optional-sigsetjmp.md`.
-- Configure success is not compilation, linking, or execution success. Actual
-  compilation (`make`) has not been attempted. `main/network.c`'s unconditional
-  BSD sockets usage (stage 2) is expected to surface as the first compile
-  error once that is attempted; it is not yet disabled.
+- Stage 4 (tasks/002) attempted the first real compilation and accepted a third
+  patch, `patches/003-zend-virtual-cwd-optional-dirent.patch`. The actual first
+  compile failure was not `main/network.c` but `Zend/zend_virtual_cwd.h`
+  declaring `DIR *virtual_opendir(...)` unguarded — `main/php.h` includes it,
+  so every PHP core source file hit "unknown type name 'DIR'" before reaching
+  any file-specific problem. This target's `HAVE_DIRENT_H` is unset (newlib has
+  no `dirent.h`). Fix: guard that one declaration behind
+  `defined(ZEND_WIN32) || defined(HAVE_DIRENT_H)`, matching how the rest of the
+  header already guards `dirent.h` itself. **`Zend/zend.c` now compiles
+  cleanly** — the first PHP core source file to do so on this target.
+  `main/network.c` now fails only on the already-known reviews/002 cause
+  (missing `netinet/in.h`), confirming the fix was precisely scoped.
+  `Zend/zend_virtual_cwd.c` (virtual_opendir's own implementation),
+  `main/streams/plain_wrapper.c`, `main/php_glob.c`, and `main/php_scandir.c`
+  all still reference `DIR`/`opendir`/`readdir`/`closedir` unconditionally and
+  remain separate, not-yet-reached compile failures. See
+  `reviews/004-php-compile-first-pass.md`.
+- Configure success is not compilation, linking, or execution success. Only two
+  individual object files (`Zend/zend.lo`, `main/network.lo`) have been
+  compiled in isolation to isolate causes; no full `make` has been attempted.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 2 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
-  `patches/002-zend-optional-sigsetjmp.patch`. No optional PHP features are
-  promised yet.
+- 3 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  `patches/002-zend-optional-sigsetjmp.patch`,
+  `patches/003-zend-virtual-cwd-optional-dirent.patch`. No optional PHP
+  features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.
