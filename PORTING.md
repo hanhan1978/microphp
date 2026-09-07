@@ -114,21 +114,43 @@
   subsystem, each file individually comparable in size/scope to
   `main/network.c`, deserving its own dedicated stage. See
   `reviews/008-disable-network-sweep.md`.
-- Configure success is not compilation, linking, or execution success.
-  Fifteen individual object files have now been confirmed compiling in
-  isolation across all stages; no full `make` has succeeded (41 targets
-  failed in the stage-7 survey, now fewer after stage 8's fixes but not
-  re-counted). `sys/mman.h`, `syslog.h` constants, the `int32_t`/`uint32_t`
-  conflict, the remaining `DIR`/`dirent` occurrences, and the deferred
+- Stage 9 accepted a seventh patch, `patches/007-fix-int32-conflict.patch`,
+  resolving the `int32_t`/`uint32_t` category from `reviews/007` — the
+  single largest by file count. Root cause: `ext/date/lib/timelib.h`'s own
+  fallback `int32_t`/`uint32_t` typedefs are guarded by
+  `HAVE_INT32_T`/`HAVE_UINT32_T`, but no configure check anywhere in this
+  codebase ever defines either macro, so the fallback always fires. Harmless
+  on platforms where `int32_t` already resolves to plain `int` (e.g. glibc —
+  C allows redeclaring a typedef to an identical type), but this target's
+  ARM cross-compiler's freestanding `<stdint.h>` (already pulled in via
+  timelib.h's own `<inttypes.h>` include, which C99 guarantees provides
+  these types everywhere) aliases `int32_t` to `long int` instead, making
+  the redundant redeclaration a real conflict. Fix: define
+  `HAVE_INT32_T`/`HAVE_UINT32_T` right after `<inttypes.h>` is included,
+  telling timelib the types are already available. Not a disable — a
+  correctness fix, no functionality lost. **18 of the 19 affected files now
+  compile cleanly** (all of `ext/date/lib/*`, `ext/date/php_date.c`,
+  `sapi/cli/php_cli.c`, `php_cli_process_title.c`, `ext/standard/mail.c`,
+  `microtime.c`, `head.c`, `main/internal_functions_cli.c`,
+  `ext/opcache/zend_accelerator_module.c`,
+  `ext/pcre/pcre2lib/pcre2_auto_possess.c`). `main/main.c` (the 19th) is
+  unaffected by this cause but still fails on the already-known,
+  independent `syslog.h` constants gap (reviews/008). See
+  `reviews/009-fix-int32-conflict.md`.
+- Configure success is not compilation, linking, or execution success. 33
+  individual object files have now been confirmed compiling in isolation
+  across all stages; no full `make` has succeeded. `sys/mman.h`, `syslog.h`
+  constants, the remaining `DIR`/`dirent` occurrences, and the deferred
   FastCGI/socket-stream subsystem are all known, independent, not-yet-fixed
   causes.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 6 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 7 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
   `patches/005-disable-dir-family.patch`,
-  `patches/006-disable-network-sweep.patch`. No optional PHP features are
+  `patches/006-disable-network-sweep.patch`,
+  `patches/007-fix-int32-conflict.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in

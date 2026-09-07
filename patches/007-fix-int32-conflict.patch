@@ -1,0 +1,62 @@
+Subject: Stop timelib from redefining int32_t/uint32_t with a conflicting type
+
+ext/date/lib/timelib.h guards its own fallback typedefs for int32_t/
+uint32_t behind HAVE_INT32_T/HAVE_UINT32_T, but no configure check anywhere
+in this codebase ever defines them (confirmed: no AC_CHECK_TYPES for
+either) -- the fallback always fires, unconditionally, on every platform.
+
+This is silently harmless almost everywhere: on typical hosted platforms
+(e.g. glibc) int32_t is already typedef'd from plain `int`, and C allows
+redeclaring a typedef to an identical type. On this target, the ARM
+cross-compiler's own freestanding <stdint.h> -- already pulled in
+unconditionally via timelib.h's own <inttypes.h> include, which C99
+guarantees provides int32_t/uint32_t on any conforming platform, hosted or
+freestanding -- aliases int32_t to `long int` instead of `int`. Redeclaring
+it as `typedef int int32_t;` right after is then a real conflicting-type
+redeclaration, not a harmless duplicate, and fails to compile.
+
+This was the single highest-leverage cause found in the full-tree survey
+(reviews/007-full-make-survey.md): fixing it here alone lets 18 of the 19
+affected files compile immediately (ext/date/lib/* entirely, ext/date/
+php_date.c, and several files that only transitively include date headers:
+main/main.c [blocked separately by an unrelated, already-known syslog.h
+gap], sapi/cli/php_cli.c, php_cli_process_title.c, ext/standard/mail.c,
+microtime.c, head.c, main/internal_functions_cli.c,
+ext/opcache/zend_accelerator_module.c, ext/pcre/pcre2lib/pcre2_auto_possess.c,
+main/php_content_types.c).
+
+Fix: define HAVE_INT32_T/HAVE_UINT32_T immediately after <inttypes.h> is
+included, telling timelib the types are already available rather than
+letting its own always-true fallback condition redefine them. This does not
+disable or stub anything -- it makes timelib use the real, correct
+compiler-provided types instead of its own redundant (and here,
+incompatible) ones.
+
+Resolves: "conflicting types for 'int32_t'; have 'int'" / "conflicting
+types for 'uint32_t'; have 'unsigned int'" across ext/date/lib and every
+file that transitively includes it.
+Depends on: none
+
+--- a/ext/date/lib/timelib.h	2026-09-07 21:51:19
++++ b/ext/date/lib/timelib.h	2026-09-07 21:51:19
+@@ -38,6 +38,20 @@
+ #include <stdbool.h>
+ #include <limits.h>
+ #include <inttypes.h>
++
++/* MicroPHP: HAVE_INT32_T/HAVE_UINT32_T are never actually probed by any
++ * configure check in this codebase (grep confirms no AC_CHECK_TYPES for
++ * them) -- the fallback typedefs below always fire. That is silently
++ * harmless on platforms where int32_t already resolves to plain `int`
++ * (e.g. glibc), since C allows redeclaring a typedef to an identical type,
++ * but this target's freestanding <stdint.h> (already pulled in via
++ * <inttypes.h> above, which C99 guarantees provides int32_t/uint32_t on any
++ * platform, hosted or freestanding) aliases int32_t to `long int` instead,
++ * so the redundant `typedef int int32_t;` below conflicts. Tell timelib the
++ * types are already available so it does not redefine them. See
++ * reviews/009-fix-int32-conflict.md. */
++#define HAVE_INT32_T 1
++#define HAVE_UINT32_T 1
+ 
+ # ifndef HAVE_INT32_T
+ #  if SIZEOF_INT == 4
