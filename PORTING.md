@@ -10,10 +10,23 @@
 - Stage 1 established a reproducible cross-configure command (`scripts/build.sh
   prepare-php`: `arm-none-eabi-gcc`/`g++`, the platform probe's ISA/ABI flags,
   `--specs=nosys.specs`, `--disable-all --without-libxml`) and resolved the first
-  configure failure (missing newlib syscall stubs). Configure now fails later on
-  `inet_ntop`, an independent, unresolved cause. See `reviews/001-php-configure.md`.
+  configure failure (missing newlib syscall stubs). See `reviews/001-php-configure.md`.
+- Stage 2 accepted the first porting patch,
+  `patches/001-configure-optional-inet-functions.patch`: `configure.ac` no longer
+  hard-fails when `inet_ntop`/`inet_pton` are absent. This target has no BSD
+  sockets at all (no `sys/socket.h`, `netinet/in.h`, `arpa/inet.h`), and
+  `main/network.c` (PHP core, always built) unconditionally assumes the full
+  BSD sockets API with no guards around the calls. Decision: disable the
+  network-dependent core code via patches rather than build a BSD-sockets
+  compat shim, since networking is out of scope until Milestone 5. This patch
+  only removes the configure-time abort; `main/network.c` itself is not yet
+  disabled and remains a known, separate, not-yet-reached failure. Configure
+  now fails later on `sigsetjmp` (Zend fiber support, unrelated to
+  networking), an independent, unresolved cause. See
+  `reviews/002-disable-network-configure-requirement.md`.
 - PHP compilation, linking, startup, and execution remain unverified.
-- No porting patches have been accepted. No optional PHP features are promised yet.
+- 1 porting patch accepted (`patches/001-configure-optional-inet-functions.patch`).
+  No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

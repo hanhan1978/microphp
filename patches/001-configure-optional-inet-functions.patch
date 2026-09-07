@@ -1,0 +1,31 @@
+Subject: Do not hard-require inet_ntop/inet_pton during configure
+
+Bare-metal newlib targets (Raspberry Pi Pico 2 W / RP2350) have no BSD sockets
+API and therefore no inet_ntop/inet_pton. configure.ac unconditionally treats
+their absence as fatal via AC_MSG_FAILURE, which aborts configure before the
+real, separate problem (main/network.c assumes a full BSD sockets API that
+does not exist on this target) can even be reached.
+
+This patch only removes the hard failure from the configure probe. The
+network-dependent core code in main/network.c is not yet disabled and is
+expected to surface as its own, later, independent build failure — see
+PORTING.md and reviews/002-disable-network-configure-requirement.md.
+
+Resolves: "configure: error: Required inet_ntop not found."
+Depends on: none
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -609,8 +609,10 @@
+   [AC_DEFINE([PHP_SYSTEM_GLOB], [1],
+     [Define to 1 if PHP will use the system glob function instead of php_glob.])])
+
+-AC_CHECK_FUNC([inet_ntop],, [AC_MSG_FAILURE([Required inet_ntop not found.])])
+-AC_CHECK_FUNC([inet_pton],, [AC_MSG_FAILURE([Required inet_pton not found.])])
++dnl MicroPHP: newlib bare-metal targets have no BSD sockets and no inet_ntop/
++dnl inet_pton yet; probe only, do not hard-fail configure over it.
++AC_CHECK_FUNC([inet_ntop])
++AC_CHECK_FUNC([inet_pton])
+
+ dnl Check for strerror_r, and if its a POSIX-compatible or a GNU specific version.
+ AC_FUNC_STRERROR_R
