@@ -431,23 +431,59 @@
   `prepare-php` and `build.sh php` paths that the bare-metal target still
   stops at the identical `main/streams/userspace.c:1354` failure. See
   `reviews/028-correct-glob-wrapper-windows-guard.md`.
-- Configure success is not compilation, linking, or execution success. 47+
+- Stage 29: an independent review
+  (`reviews/029-codex-review-glob-windows-correction.md`) accepted the
+  Stage 28 Windows-guard correction and directed the next stage: exclude
+  only the directory-facing portion of `main/streams/userspace.c`
+  (`user_wrapper_opendir()`, the three `php_userstreamop_*dir()`
+  callbacks, `php_stream_userspace_dir_ops`, and the `dir_opener` slot in
+  `user_stream_wops`) when `dirent.h` is unavailable, using the same
+  three-way capability boundary as the corrected glob patch, while fully
+  preserving ordinary user-defined stream functionality and
+  `stream_wrapper_register`/`unregister`/`restore`.
+- Stage 30 accepted a thirteenth patch,
+  `patches/013-exclude-userspace-dir-ops.patch`. Confirmed via grep that
+  all six directory-callback symbols are self-contained to
+  `main/streams/userspace.c` and `main/streams/php_stream_userspace.h` —
+  no other file references them (unlike the glob wrapper, which
+  `ext/spl/spl_directory.c` also referenced). Identified each file's own
+  Windows-macro convention: `userspace.c` uses `PHP_WIN32` (its only
+  Windows conditional); its header has no convention of its own and no
+  consumer outside `userspace.c`, so it follows `userspace.c`'s own
+  `PHP_WIN32` guard rather than reaching for `ZEND_WIN32` the way the
+  glob-wrapper header did (that header's guard matched
+  `plain_wrapper.c`'s `ZEND_WIN32`-based boundary because that was its
+  actual referencing file). Guarded `user_wrapper_opendir()`, the three
+  directory callbacks, and `php_stream_userspace_dir_ops` with
+  `#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)`; the `dir_opener`
+  slot is `NULL` otherwise, routing directory-open attempts through
+  `main/streams/streams.c`'s existing "not implemented" path — the same
+  mechanism any other wrapper with no directory support already uses. No
+  `DT_UNKNOWN` fallback or fake directory success was introduced.
+  **`main/streams/userspace.lo` now compiles cleanly.** Running the
+  official `scripts/build.sh php` now advances past it — before stopping
+  at `main/streams/xp_socket.c`'s `MSG_OOB`/`SOCK_DGRAM`/`SOCK_STREAM`
+  undeclared errors, a different, already-known, out-of-scope cause
+  (sockets) from `reviews/007`'s original survey. See
+  `reviews/030-exclude-userspace-dir-ops.md`.
+- Configure success is not compilation, linking, or execution success. 48+
   individual object files have been confirmed compiling in isolation across
   all stages (plus `ext/uri/uriparser`'s full source set and much of
   `main/`), a separate `microphp_allocator_probe` target that fully
   compiles and links (PHP-independent), and `main_php.c.o` (PHP-dependent,
   warning-free). `scripts/build.sh php` reproducibly reaches
-  `main/streams/userspace.c` as the current first blocker on the actual
+  `main/streams/xp_socket.c` as the current first blocker on the actual
   firmware build path — `ext/spl/spl_directory.c`, `main/php_ini.c`'s
-  scan-directory block, and `main/streams/glob_wrapper.c` are no longer
-  reachable, having been excluded rather than fixed. 4 known, independent
-  causes remain, none newly discovered: `sys/mman.h` (`Zend/zend_alloc.c`,
-  `Zend/zend_fibers.c`), the remaining `DT_UNKNOWN` occurrence
-  (`main/streams/userspace.c`), and `main/streams/xp_socket.c`. The Pico
-  SDK CMake `microphp` target's full link remains unexercised, since it
-  needs `libphp.a`, which does not yet exist.
+  scan-directory block, `main/streams/glob_wrapper.c`, and
+  `main/streams/userspace.c`'s directory callbacks are no longer
+  reachable, having been excluded rather than fixed. 2 known, independent
+  causes remain, none newly discovered: `main/streams/xp_socket.c`
+  (BSD sockets) and `sys/mman.h` (`Zend/zend_alloc.c`,
+  `Zend/zend_fibers.c`). The Pico SDK CMake `microphp` target's full link
+  remains unexercised, since it needs `libphp.a`, which does not yet
+  exist.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 12 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 13 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -458,8 +494,9 @@
   `patches/009-exclude-opcache-no-shm.patch`,
   `patches/010-exclude-spl-directory.patch`,
   `patches/011-disable-ini-scandir.patch`,
-  `patches/012-exclude-glob-wrapper.patch`. No optional PHP features are
-  promised yet.
+  `patches/012-exclude-glob-wrapper.patch`,
+  `patches/013-exclude-userspace-dir-ops.patch`. No optional PHP features
+  are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

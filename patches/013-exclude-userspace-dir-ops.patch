@@ -1,0 +1,127 @@
+Subject: Disable user-stream directory callbacks when dirent.h is absent
+
+main/streams/userspace.c implements PHP's user-defined stream wrapper
+support (stream_wrapper_register() and friends). Its directory-facing
+callback, php_userstreamop_readdir(), builds a php_stream_dirent record and
+assigns ent->d_type = DT_UNKNOWN unconditionally -- the same
+directory-enumeration gap already excluded elsewhere (patches/003, 005,
+010, 012), and this target has no dirent.h (confirmed absent since
+reviews/001). reviews/029 directed excluding only the directory-facing
+portion of this file, since user-defined stream wrappers provide useful
+non-directory behavior (stream_open/read/write/seek/close) that has
+nothing to do with directory enumeration and must remain available.
+
+Investigation before patching (per this project's own review discipline):
+read every reference to user_wrapper_opendir, php_userstreamop_readdir,
+php_userstreamop_closedir, php_userstreamop_rewinddir,
+php_stream_userspace_dir_ops, and PHP_STREAM_IS_USERSPACE_DIR across the
+whole tree. All six are self-contained to main/streams/userspace.c and
+main/streams/php_stream_userspace.h -- no other file in this tree
+references any of them (unlike the glob wrapper, which
+ext/spl/spl_directory.c also referenced, already moot since that file is
+excluded by patches/010).
+
+Checked each file's own established Windows-macro convention, per this
+project's practice (reviews/027/029): main/streams/userspace.c uses
+PHP_WIN32 exactly once (selecting <sys/utime.h> vs <utime.h>), never
+ZEND_WIN32. main/streams/php_stream_userspace.h has no convention of its
+own and no consumer outside userspace.c itself, so it follows userspace.c's
+own PHP_WIN32 convention rather than mirroring main/streams/plain_wrapper.c's
+ZEND_WIN32-based boundary the way patches/012's glob-wrapper header did --
+that boundary belonged to plain_wrapper.c, which is not involved here.
+
+Fix, two files, both guarded with
+"#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)":
+
+- main/streams/userspace.c:
+  - The user_wrapper_opendir() forward declaration and its full
+    definition are compiled only under the guard.
+  - user_stream_wops's dir_opener slot uses user_wrapper_opendir under the
+    guard, and NULL otherwise -- directory-open attempts on a user-defined
+    wrapper then fail through streams.c's existing
+    "if (wrapper->wops->dir_opener) { ... } else { ... not implemented
+    ... }" path (main/streams/streams.c:2199), the same path any other
+    wrapper with a NULL dir_opener already uses. No fabricated success or
+    empty-but-successful directory listing is introduced.
+  - php_userstreamop_readdir(), php_userstreamop_closedir(),
+    php_userstreamop_rewinddir(), and the php_stream_userspace_dir_ops
+    ops table that groups them are compiled only under the guard.
+  - Everything else -- stream_wrapper_register()/unregister()/restore(),
+    PHP_MINIT_FUNCTION(user_streams), php_stream_userspace_ops (the
+    regular, non-directory stream ops: write/read/close/flush/seek/cast/
+    stat/set_option), and every stream_open/read/write/seek/close/stat/
+    unlink/rename/mkdir/rmdir/metadata callback -- is untouched and
+    remains fully compiled and registered.
+- main/streams/php_stream_userspace.h: the php_stream_userspace_dir_ops
+  extern declaration and the PHP_STREAM_IS_USERSPACE_DIR macro are guarded
+  the same way; php_stream_userspace_ops and PHP_STREAM_IS_USERSPACE
+  (the regular stream ops) are untouched.
+
+Windows keeps the full upstream directory-wrapper behavior (it compiles
+this file unconditionally and never sets HAVE_DIRENT_H, same situation as
+patches/012's glob wrapper). Unix with dirent.h keeps upstream behavior.
+No DT_UNKNOWN fallback value, fake struct dirent, or fake directory
+success was introduced.
+
+Resolves: "'DT_UNKNOWN' undeclared" in main/streams/userspace.c, without
+disabling ordinary user-defined stream functionality or excluding the file
+from the build.
+Depends on: none
+
+--- a/main/streams/userspace.c
++++ b/main/streams/userspace.c
+@@ -52,0 +53,5 @@
++/* MicroPHP: user_wrapper_opendir() and the directory-read/close/rewind
++ * callbacks it leads to need dirent.h (php_stream_dirent's DT_UNKNOWN); see
++ * the guard on php_stream_userspace_dir_ops below and
++ * reviews/029-codex-review-glob-windows-correction.md. */
++#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)
+@@ -54,0 +60 @@
++#endif
+@@ -60,0 +67 @@
++#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)
+@@ -61,0 +69,5 @@
++#else
++	NULL, /* dir_opener: no dirent.h on this target; directory-open attempts
++	       * on a user-defined wrapper fail through the existing NULL
++	       * dir_opener "not implemented" path in php_stream_opendir(). */
++#endif
+@@ -387,0 +400 @@
++#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)
+@@ -453,0 +467 @@
++#endif /* defined(PHP_WIN32) || defined(HAVE_DIRENT_H) */
+@@ -1322,0 +1337,6 @@
++/* MicroPHP: the three directory callbacks below, and the ops table that
++ * groups them, need dirent.h (php_userstreamop_readdir() builds a
++ * php_stream_dirent with DT_UNKNOWN). See the matching guard on
++ * user_wrapper_opendir() above and
++ * reviews/029-codex-review-glob-windows-correction.md. */
++#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)
+@@ -1396,0 +1417 @@
++#endif /* defined(PHP_WIN32) || defined(HAVE_DIRENT_H) */
+@@ -1474,0 +1496 @@
++#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)
+@@ -1485,0 +1508 @@
++#endif /* defined(PHP_WIN32) || defined(HAVE_DIRENT_H) */
+
+--- a/main/streams/php_stream_userspace.h
++++ b/main/streams/php_stream_userspace.h
+@@ -19 +18,0 @@
+-PHPAPI extern const php_stream_ops php_stream_userspace_dir_ops;
+@@ -20,0 +20,14 @@
++
++/* MicroPHP: the user-stream directory callbacks (main/streams/userspace.c's
++ * php_userstreamop_readdir() et al.) build a php_stream_dirent with
++ * DT_UNKNOWN, which needs dirent.h. main/streams/userspace.c's own
++ * established Windows-macro convention is PHP_WIN32 (its only Windows
++ * conditional, guarding <sys/utime.h> vs <utime.h>) -- this header has no
++ * consumer outside that file, so it follows the same convention rather than
++ * introducing ZEND_WIN32 as main/streams/php_stream_glob_wrapper.h did for
++ * its own, differently-consumed declarations (see
++ * reviews/029-codex-review-glob-windows-correction.md). Windows keeps this
++ * declaration and the directory ops unconditionally (it has its own dirent
++ * compatibility layer and never sets HAVE_DIRENT_H). */
++#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)
++PHPAPI extern const php_stream_ops php_stream_userspace_dir_ops;
+@@ -21,0 +35 @@
++#endif

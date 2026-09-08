@@ -11,3 +11,4 @@
 010-exclude-spl-directory.patch
 011-disable-ini-scandir.patch
 012-exclude-glob-wrapper.patch
+013-exclude-userspace-dir-ops.patch
