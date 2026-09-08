@@ -9,3 +9,4 @@
 008-fix-syslog-constants.patch
 009-exclude-opcache-no-shm.patch
 010-exclude-spl-directory.patch
+011-disable-ini-scandir.patch

@@ -1,0 +1,69 @@
+Subject: Disable INI directory scanning when dirent.h is unavailable
+
+main/php_ini.c's php_init_config() has an optional directory-scanning
+block (the "Scan and parse any .ini files found in scan path" section):
+when PHP_INI_SCAN_DIR (an environment variable) or --with-config-file-
+scan-dir (a configure-time default, empty string unless explicitly set)
+names one or more directories, it calls php_scandir() and dereferences
+struct dirent::d_name for every entry found, parsing any *.ini files.
+This target has neither dirent.h nor an environment (no PHP_INI_SCAN_DIR
+to read), and the default scan-dir configure setting is the empty string,
+so php_ini_scanned_path_len is already 0 at runtime regardless of
+platform -- this feature was already unreachable here before this patch,
+purely a compile-time obstacle (the same shape as reviews/006's finding
+for the earlier network.c gap: dead code that still has to compile).
+
+Fix: guard the block with #ifdef HAVE_DIRENT_H. In the disabled branch,
+set php_ini_scanned_path = NULL (matching the existing has-dirent branch's
+own "no directories scanned" cleanup one line below the guarded block) and
+leave php_ini_scanned_files untouched -- it is declared NULL and never
+allocated in this configuration, so scan state stays accurately empty
+rather than claiming a scan happened. No struct dirent, DT_* constant, or
+directory entry is fabricated.
+
+Everything else in php_init_config() is untouched and remains compiled
+unconditionally: configuration_hash initialization, the explicit SAPI ini
+path override, the ordinary single php.ini/php-<sapi>.ini search-and-open
+path, and -- critically for this project -- sapi_module.ini_entries
+parsing, which is exactly the mechanism sapi/embed's HARDCODED_INI string
+uses to configure PHP without any file at all.
+
+Resolves: "invalid use of undefined type 'struct dirent'" in
+main/php_ini.c (three occurrences, all inside the now-guarded block).
+Depends on: none
+
+--- a/main/php_ini.c	2026-09-08 18:34:08
++++ b/main/php_ini.c	2026-09-08 18:34:08
+@@ -627,7 +627,17 @@
+ 	}
+ 	php_ini_scanned_path_len = strlen(php_ini_scanned_path);
+ 
+-	/* Scan and parse any .ini files found in scan path if path not empty. */
++	/* Scan and parse any .ini files found in scan path if path not empty.
++	 * MicroPHP: this whole block needs struct dirent, which does not exist
++	 * on this target (no dirent.h). The default PHP_CONFIG_FILE_SCAN_DIR is
++	 * an empty string and this target has no environment (no
++	 * PHP_INI_SCAN_DIR to override it), so php_ini_scanned_path_len is
++	 * already 0 at runtime even on platforms that do have dirent.h -- this
++	 * guard only removes a compile-time dependency on a type that can't
++	 * exist here, it does not change reachable behavior. See
++	 * reviews/023-codex-review-spl-filesystem-exclusion.md and
++	 * reviews/024-disable-ini-scandir.md. */
++#ifdef HAVE_DIRENT_H
+ 	if (!sapi_module.php_ini_ignore && php_ini_scanned_path_len) {
+ 		struct dirent **namelist;
+ 		zend_stat_t sb = {0};
+@@ -714,6 +724,13 @@
+ 		/* Make sure an empty php_ini_scanned_path ends up as NULL */
+ 		php_ini_scanned_path = NULL;
+ 	}
++#else
++	/* No dirent.h: scanning cannot run. Leave scan state accurately empty
++	 * rather than reporting a scan that never happened -- php_ini_scanned_files
++	 * simply stays NULL (its declared initial value; never allocated). */
++	(void) php_ini_scanned_path_len;
++	php_ini_scanned_path = NULL;
++#endif /* HAVE_DIRENT_H */
+ 
+ 	if (sapi_module.ini_entries) {
+ 		/* Reset active ini section */

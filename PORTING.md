@@ -348,23 +348,51 @@
   `main/php_ini.c`'s `struct dirent` usage, the same, already-known,
   out-of-scope cause from `reviews/006`. See
   `reviews/022-exclude-spl-directory.md`.
-- Configure success is not compilation, linking, or execution success. 37+
+- Stage 23: an independent review
+  (`reviews/023-codex-review-spl-filesystem-exclusion.md`) accepted the
+  Stage 22 SPL filesystem exclusion and directed the next stage: guard
+  `main/php_ini.c`'s config-scan-directory block (the part of
+  `php_init_config()` that dereferences `struct dirent` fields) behind
+  `HAVE_DIRENT_H`, leaving scan-directory state accurately empty/null on
+  this target while preserving configuration hash init, the explicit SAPI
+  ini path, the normal single `php.ini` lookup, `sapi_module.ini_entries`
+  parsing, and shutdown cleanup untouched.
+- Stage 24 accepted an eleventh patch,
+  `patches/011-disable-ini-scandir.patch`. Wrapped exactly the
+  `struct dirent`-dependent scan block in `#ifdef HAVE_DIRENT_H` /
+  `#else` / `#endif`; the `#else` branch sets `php_ini_scanned_path =
+  NULL` (matching the original empty-path case) and discards the
+  now-unused `php_ini_scanned_path_len` with `(void)`. No fake
+  `struct dirent` or `DT_*` fallback constants were introduced. This was
+  already unreachable at runtime regardless of platform — the scan
+  directory defaults to empty and this target has no environment to read
+  `PHP_INI_SCAN_DIR` from — so the guard is a compile-time fix with zero
+  behavioral change. **`main/php_ini.c` now compiles cleanly.** Running
+  the official `scripts/build.sh php` now advances past it — compiling
+  `main/php_ini_builder.c`, `main/php_glob.c`, `main/php_scandir.c`,
+  `main/SAPI.c`, `main/main.c`, `main/network.c`, `main/streams/cast.c`,
+  `main/streams/filter.c`, and more — before stopping at
+  `main/streams/glob_wrapper.c`'s `DT_UNKNOWN` usage, a different,
+  already-known, out-of-scope cause from `reviews/007`'s original survey.
+  See `reviews/024-disable-ini-scandir.md`.
+- Configure success is not compilation, linking, or execution success. 45+
   individual object files have been confirmed compiling in isolation across
-  all stages (plus `ext/uri/uriparser`'s full source set, now newly reached
-  and compiling cleanly per Stage 22's real build attempt), a separate
-  `microphp_allocator_probe` target that fully compiles and links
-  (PHP-independent), and `main_php.c.o` (PHP-dependent, warning-free).
-  `scripts/build.sh php` reproducibly reaches `main/php_ini.c` as the
-  current first blocker on the actual firmware build path — `ext/spl/spl_directory.c`
-  is no longer reachable, having been excluded rather than fixed. 6 known,
-  independent causes remain, none newly discovered: `sys/mman.h`
-  (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`), the remaining `DIR`/`dirent`
-  occurrences (`main/php_ini.c`, `main/streams/glob_wrapper.c`,
-  `main/streams/userspace.c`), and `main/streams/xp_socket.c`. The Pico SDK
-  CMake `microphp` target's full link remains unexercised, since it needs
-  `libphp.a`, which does not yet exist.
+  all stages (plus `ext/uri/uriparser`'s full source set and much of
+  `main/`, now newly reached and compiling cleanly per Stage 24's real
+  build attempt), a separate `microphp_allocator_probe` target that fully
+  compiles and links (PHP-independent), and `main_php.c.o` (PHP-dependent,
+  warning-free). `scripts/build.sh php` reproducibly reaches
+  `main/streams/glob_wrapper.c` as the current first blocker on the actual
+  firmware build path — `ext/spl/spl_directory.c` and `main/php_ini.c`'s
+  scan-directory block are no longer reachable, having been excluded
+  rather than fixed. 5 known, independent causes remain, none newly
+  discovered: `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`),
+  the remaining `DT_UNKNOWN` occurrences (`main/streams/glob_wrapper.c`,
+  `main/streams/userspace.c`), and `main/streams/xp_socket.c`. The Pico
+  SDK CMake `microphp` target's full link remains unexercised, since it
+  needs `libphp.a`, which does not yet exist.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 10 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 11 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -373,7 +401,8 @@
   `patches/007-fix-int32-conflict.patch`,
   `patches/008-fix-syslog-constants.patch`,
   `patches/009-exclude-opcache-no-shm.patch`,
-  `patches/010-exclude-spl-directory.patch`. No optional PHP features are
+  `patches/010-exclude-spl-directory.patch`,
+  `patches/011-disable-ini-scandir.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
