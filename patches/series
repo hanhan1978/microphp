@@ -12,3 +12,4 @@
 011-disable-ini-scandir.patch
 012-exclude-glob-wrapper.patch
 013-exclude-userspace-dir-ops.patch
+014-exclude-xp-socket.patch

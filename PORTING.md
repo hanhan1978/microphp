@@ -466,24 +466,67 @@
   undeclared errors, a different, already-known, out-of-scope cause
   (sockets) from `reviews/007`'s original survey. See
   `reviews/030-exclude-userspace-dir-ops.md`.
-- Configure success is not compilation, linking, or execution success. 48+
+- Stage 31: an independent review
+  (`reviews/031-codex-review-userstream-dir-exclusion.md`) accepted the
+  Stage 30 user-stream directory exclusion and directed the next stage:
+  exclude `main/streams/xp_socket.c`'s built-in TCP/UDP/Unix-domain socket
+  transport when no BSD sockets API exists, preserving
+  `main/streams/transports.c`'s generic transport registry and ensuring
+  `php_init_stream_wrappers()` still returns `SUCCESS` after a valid,
+  empty transport initialization.
+- Stage 32 accepted a fourteenth patch,
+  `patches/014-exclude-xp-socket.patch`. Grepping every reference to the
+  socket-ops/factory symbols surfaced more than the review's own symbol
+  list: `main/php_network.h`'s `php_stream_socket_ops`/
+  `php_stream_generic_socket_ops` extern declarations and
+  `PHP_STREAM_IS_SOCKET` macro; and, critically,
+  `main/network.c`'s `_php_stream_sock_open_from_socket()`, which
+  `patches/004`'s own commit message had explicitly left untouched because
+  it "referenced no BSD-sockets-only type directly" — true only while
+  `xp_socket.c` was still compiled, since that function depends on
+  `php_stream_generic_socket_ops`. Also found `ext/standard/php_fopen_wrapper.c`'s
+  stdin/stdout/stderr-is-a-socket detection (`S_IFSOCK` is a plain
+  newlib `stat.h` constant, so its existing guard did not already exclude
+  this block). `ext/standard/streamsfuncs.c`'s `stream_socket_pair()`
+  (guarded by the pre-existing `HAVE_SOCKETPAIR`, unset here) and
+  `ext/standard/proc_open.c`'s socket-descriptor path (already handles a
+  `NULL` stream gracefully) needed no changes. `configure.ac` now appends
+  `xp_socket.c` to `main/streams`'s shell-variable source list only when
+  `$ac_cv_header_sys_socket_h = yes` (confirmed Windows uses
+  `win32/build/config.w32` instead, which lists `xp_socket.c`
+  unconditionally); the four affected C/header files guard their
+  socket-ops references with the same `PHP_WIN32`/`HAVE_SYS_SOCKET_H`
+  boundary. `main/network.c`'s no-socket branch returns `NULL` (matching
+  the function's own existing failure-return value); `main/streams/streams.c`'s
+  no-socket branch still initializes all three transport hash tables and
+  returns `SUCCESS` with none of `tcp`/`udp`/`unix`/`udg` registered. No
+  fallback `MSG_*`/`SOCK_*` constants or fake connected stream were
+  introduced. **`main/streams/xp_socket.lo` is absent from the generated
+  Makefile; `main/streams/transports.lo` and the other seven
+  `main/streams` objects remain.** Running the official `scripts/build.sh
+  php` now advances substantially further — through the rest of
+  `main/streams`, all of `ext/uri/uriparser`, and much of
+  `Zend/Optimizer` — before stopping at `Zend/zend_alloc.c:91`'s
+  `#include <sys/mman.h>` fatal error, the last remaining, already-known,
+  out-of-scope cause from `reviews/007`'s original survey. See
+  `reviews/032-exclude-xp-socket.md`.
+- Configure success is not compilation, linking, or execution success. 55+
   individual object files have been confirmed compiling in isolation across
-  all stages (plus `ext/uri/uriparser`'s full source set and much of
-  `main/`), a separate `microphp_allocator_probe` target that fully
-  compiles and links (PHP-independent), and `main_php.c.o` (PHP-dependent,
-  warning-free). `scripts/build.sh php` reproducibly reaches
-  `main/streams/xp_socket.c` as the current first blocker on the actual
-  firmware build path — `ext/spl/spl_directory.c`, `main/php_ini.c`'s
-  scan-directory block, `main/streams/glob_wrapper.c`, and
-  `main/streams/userspace.c`'s directory callbacks are no longer
-  reachable, having been excluded rather than fixed. 2 known, independent
-  causes remain, none newly discovered: `main/streams/xp_socket.c`
-  (BSD sockets) and `sys/mman.h` (`Zend/zend_alloc.c`,
-  `Zend/zend_fibers.c`). The Pico SDK CMake `microphp` target's full link
-  remains unexercised, since it needs `libphp.a`, which does not yet
-  exist.
+  all stages (plus `ext/uri/uriparser`'s full source set, much of
+  `main/`, and a substantial portion of `Zend/Optimizer`), a separate
+  `microphp_allocator_probe` target that fully compiles and links
+  (PHP-independent), and `main_php.c.o` (PHP-dependent, warning-free).
+  `scripts/build.sh php` reproducibly reaches `Zend/zend_alloc.c` as the
+  current first blocker on the actual firmware build path —
+  `ext/spl/spl_directory.c`, `main/php_ini.c`'s scan-directory block,
+  `main/streams/glob_wrapper.c`, `main/streams/userspace.c`'s directory
+  callbacks, and `main/streams/xp_socket.c` are no longer reachable,
+  having been excluded rather than fixed. **1 known, independent cause
+  remains**: `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`).
+  The Pico SDK CMake `microphp` target's full link remains unexercised,
+  since it needs `libphp.a`, which does not yet exist.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 13 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 14 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -495,8 +538,9 @@
   `patches/010-exclude-spl-directory.patch`,
   `patches/011-disable-ini-scandir.patch`,
   `patches/012-exclude-glob-wrapper.patch`,
-  `patches/013-exclude-userspace-dir-ops.patch`. No optional PHP features
-  are promised yet.
+  `patches/013-exclude-userspace-dir-ops.patch`,
+  `patches/014-exclude-xp-socket.patch`. No optional PHP features are
+  promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

@@ -1,0 +1,178 @@
+Subject: Exclude the built-in BSD socket transport when sys/socket.h is absent
+
+main/streams/xp_socket.c implements PHP's TCP/UDP/Unix-domain socket stream
+transport (php_stream_socket_ops, php_stream_udp_socket_ops,
+php_stream_unix_socket_ops, php_stream_unixdg_socket_ops, and the
+php_stream_generic_socket_factory that php_init_stream_wrappers() registers
+under "tcp"/"udp"/"unix"/"udg"). It directly requires a BSD sockets API
+(MSG_OOB, SOCK_DGRAM, SOCK_STREAM, socket(), listen(), etc.), which this
+target does not have -- confirmed absent since reviews/001
+(HAVE_SYS_SOCKET_H unset). reviews/031 directed excluding it as a complete
+unit, since a partial socket implementation cannot do real work, while
+preserving main/streams/transports.c's generic name-to-factory registry
+(used by any future real transport, e.g. a Pico W lwIP integration) and
+every other stream subsystem.
+
+Investigation before patching (per this project's own review discipline):
+grepped every reference to php_stream_generic_socket_factory,
+php_stream_socket_ops, php_stream_udp_socket_ops, php_stream_unix_socket_ops,
+php_stream_unixdg_socket_ops, and php_stream_xport_register("tcp"/"udp", ...)
+across the whole tree. Found more than the six symbols' own definitions in
+xp_socket.c:
+
+1. ext/openssl/xp_ssl.c and ext/openssl/openssl.c reference
+   php_stream_socket_ops and php_stream_xport_register("tcp", ...) too, but
+   OpenSSL support is "no" on this target's configure log (this extension
+   is never built here) -- no separate change needed.
+2. main/streams/streams.c's php_init_stream_wrappers() unconditionally
+   registers "tcp"/"udp"/"unix"/"udg" via php_stream_generic_socket_factory
+   after initializing the wrapper, filter, and generic transport hash
+   tables -- this is the function reviews/031 explicitly named.
+3. main/php_network.h declares php_stream_socket_ops and
+   php_stream_generic_socket_ops as extern and defines PHP_STREAM_IS_SOCKET
+   -- not in the review's original symbol list, but the natural home for
+   guarding these two ops tables' declarations, mirroring the pattern
+   patches/012/013 already established for the glob wrapper and user-stream
+   headers.
+4. main/network.c's _php_stream_sock_open_from_socket() (a "deprecated"
+   helper that wraps an already-open socket descriptor in a php_stream)
+   references php_stream_generic_socket_ops directly. patches/004 explicitly
+   left this function untouched because "none of them reference a
+   BSD-sockets-only type directly" -- true when patches/004 was written,
+   since xp_socket.c was still being compiled at that time. Excluding
+   xp_socket.c now makes this function's one remaining dependency
+   (php_stream_generic_socket_ops) unresolved, so this patch corrects that
+   now-outdated part of patches/004's decision.
+5. ext/standard/php_fopen_wrapper.c's php://stdin//stdout/stderr opener
+   references php_stream_socket_ops (inside an
+   "#if defined(S_IFSOCK) && !defined(PHP_WIN32)" block that detects
+   whether a standard fd is actually a socket -- S_IFSOCK is a plain stat.h
+   mode-bit constant that newlib does define, so this block is NOT already
+   excluded by the existing guard and needed a narrower one).
+6. ext/standard/streamsfuncs.c's stream_socket_pair() also calls
+   php_stream_sock_open_from_socket(), but that whole function is already
+   guarded by the pre-existing upstream "#ifdef HAVE_SOCKETPAIR", and
+   HAVE_SOCKETPAIR is unset on this target -- already excluded, no change
+   needed.
+7. ext/standard/proc_open.c calls php_stream_sock_open_from_socket() for a
+   DESCRIPTOR_TYPE_SOCKET pipe descriptor, but the existing
+   "if (stream) { ... }" check right after already handles a NULL return
+   gracefully -- no change needed there either.
+
+Fix, five files:
+
+- configure.ac: appends xp_socket.c to the main/streams shell-variable
+  source list only when $ac_cv_header_sys_socket_h = yes -- the same
+  pattern patches/010/012 established, confirmed available in time (this
+  file's own AC_CHECK_HEADERS([sys/socket.h ...]) runs at line ~402, well
+  before the main/streams PHP_ADD_SOURCES call). Windows does not use this
+  autoconf path (win32/build/config.w32 lists xp_socket.c unconditionally,
+  confirmed by reading that file), so this shell branch only affects the
+  Unix configure path.
+- main/php_network.h: guards the php_stream_socket_ops and
+  php_stream_generic_socket_ops extern declarations, and the
+  PHP_STREAM_IS_SOCKET macro, with
+  "#if defined(PHP_WIN32) || defined(HAVE_SYS_SOCKET_H)".
+- main/network.c: guards _php_stream_sock_open_from_socket()'s real
+  implementation the same way; the no-socket branch returns NULL, the same
+  value the real implementation already returns when php_stream_alloc_rel()
+  fails -- no new error-return shape, matching patches/004's own established
+  discipline for this file.
+- ext/standard/php_fopen_wrapper.c: narrows the S_IFSOCK detection block's
+  guard to also require HAVE_SYS_SOCKET_H, since the block only makes sense
+  where php_stream_socket_ops (and therefore real sockets) exist.
+- main/streams/streams.c: guards php_init_stream_wrappers()'s
+  tcp/udp/unix/udg registration the same way; the no-socket branch still
+  performs all three zend_hash_init() calls (wrapper, filter, and generic
+  transport hashes) unconditionally, then returns SUCCESS with no transport
+  registered -- an accurate, valid, empty transport registry, not a
+  fabricated success hiding a real failure.
+
+No fallback MSG_*/SOCK_* constants, socket functions, or socket structures
+were defined merely to compile xp_socket.c. No fake connected stream or
+transport factory was introduced. main/streams/xp_socket.c and
+main/streams/transports.c were not modified.
+
+Resolves: "'MSG_OOB'/'SOCK_DGRAM'/'SOCK_STREAM' undeclared" in
+main/streams/xp_socket.c, without disabling the generic transport registry
+or any unrelated stream functionality.
+Depends on: none
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -1701 +1701 @@
+-main_streams_sources="cast.c filter.c memory.c mmap.c plain_wrapper.c streams.c transports.c userspace.c xp_socket.c"
++main_streams_sources="cast.c filter.c memory.c mmap.c plain_wrapper.c streams.c transports.c userspace.c"
+@@ -1703,0 +1704,12 @@
++fi
++
++dnl MicroPHP: xp_socket.c (TCP/UDP/Unix-domain socket streams) needs a real
++dnl BSD sockets API (AF_INET/socket()/connect()/etc.), which this target
++dnl does not have. ac_cv_header_sys_socket_h is already set by this file's
++dnl own AC_CHECK_HEADERS([sys/socket.h ...]) earlier in configure.ac (line
++dnl ~402). Windows does not use this autoconf path (win32/build/config.w32
++dnl lists xp_socket.c unconditionally) so this shell branch only affects
++dnl the Unix configure path. See
++dnl reviews/031-codex-review-userstream-dir-exclusion.md.
++if test "$ac_cv_header_sys_socket_h" = "yes"; then
++  main_streams_sources="$main_streams_sources xp_socket.c"
+
+--- a/main/php_network.h
++++ b/main/php_network.h
+@@ -328,0 +329,8 @@
++
++/* MicroPHP: these ops tables are defined in main/streams/xp_socket.c, which
++ * is excluded on a non-Windows target with no sys/socket.h (see that
++ * file's own build/config exclusion and
++ * reviews/031-codex-review-userstream-dir-exclusion.md). Guarding the
++ * declarations here too means any accidental reference on the no-socket
++ * target is a compile-time error, not a silent link-time gap. */
++#if defined(PHP_WIN32) || defined(HAVE_SYS_SOCKET_H)
+@@ -331,0 +340 @@
++#endif
+
+--- a/main/network.c
++++ b/main/network.c
+@@ -1351,0 +1352 @@
++#if defined(PHP_WIN32) || defined(HAVE_SYS_SOCKET_H)
+@@ -1373,0 +1375,14 @@
++}
++#else
++/* MicroPHP: main/streams/xp_socket.c (which defines
++ * php_stream_generic_socket_ops) is excluded on this no-socket target;
++ * this wrapper around an already-open socket descriptor can never succeed
++ * without it. Returns NULL, the same value the real implementation above
++ * already returns when php_stream_alloc_rel() fails -- this was left
++ * unguarded by patches/004 because it referenced no BSD-sockets-only type
++ * directly, but it does transitively need xp_socket.c's ops table, which
++ * patches/004 did not yet exclude. See
++ * reviews/031-codex-review-userstream-dir-exclusion.md. */
++PHPAPI php_stream *_php_stream_sock_open_from_socket(php_socket_t socket, const char *persistent_id STREAMS_DC)
++{
++	return NULL;
+@@ -1374,0 +1390 @@
++#endif
+
+--- a/ext/standard/php_fopen_wrapper.c
++++ b/ext/standard/php_fopen_wrapper.c
+@@ -393 +393,5 @@
+-#if defined(S_IFSOCK) && !defined(PHP_WIN32)
++/* MicroPHP: php_stream_socket_ops is defined in main/streams/xp_socket.c,
++ * excluded on a non-Windows target with no sys/socket.h; the stdin/stdout/
++ * stderr-is-a-socket check below only makes sense where real sockets
++ * exist. See reviews/031-codex-review-userstream-dir-exclusion.md. */
++#if defined(S_IFSOCK) && !defined(PHP_WIN32) && defined(HAVE_SYS_SOCKET_H)
+
+--- a/main/streams/streams.c
++++ b/main/streams/streams.c
+@@ -1919,0 +1920,6 @@
++/* MicroPHP: php_stream_generic_socket_factory is defined in
++ * main/streams/xp_socket.c, excluded on a non-Windows target with no
++ * sys/socket.h. The three hash tables above are still valid and empty; no
++ * tcp/udp/unix/udg transport is registered. See
++ * reviews/031-codex-review-userstream-dir-exclusion.md. */
++#if defined(PHP_WIN32) || defined(HAVE_SYS_SOCKET_H)
+@@ -1929,0 +1936,3 @@
++#else
++	return SUCCESS;
++#endif
