@@ -21,14 +21,26 @@ A manual test reconfigure with
 
 - `PHP_SAPI` becomes `embed`, `PHP_BINARIES` becomes empty — a static
   `libphp.a` is produced instead of standalone executables.
-- `main/fastcgi.c`, `sapi/cgi/cgi_main.c`, `sapi/phpdbg/*`, and
-  `ext/opcache/*` all disappear from `PHP_GLOBAL_OBJS` entirely.
+- `main/fastcgi.c`, `sapi/cgi/cgi_main.c`, and `sapi/phpdbg/*` disappear from
+  `PHP_GLOBAL_OBJS` entirely.
 - Everything patches/004 (`main/network.c`), 005 (DIR family), 006 (sockets
   sweep: `dns.c`, `net.c`, `file.c`, etc.), 007 (`timelib.h`), and 008
   (syslog) touched is **still present** in the object list — that work was
   not wasted and remains necessary for this minimal build too.
 - `main/streams/xp_socket.c` and `main/php_ini.c` (both previously deferred
   or left as known-remaining causes) are also still present.
+
+**Correction (see reviews/013-codex-review-embed-rework.md and
+reviews/014-exclude-opcache-and-pcre-jit.md):** the claim above that
+`ext/opcache/*` disappears from `PHP_GLOBAL_OBJS` was wrong — it was based
+on a truncated terminal dump of the object list during the manual test and
+was never actually verified by grepping for `ext/opcache`. In fact OPcache's
+15 object files and its `phpext_opcache_ptr` module registration remained
+in the generated build through Stage 012, unaffected by the SAPI/binary
+changes — OPcache has no configure-time enable/disable flag of its own and
+was registered unconditionally by `ext/opcache/config.m4` regardless of
+`--disable-all` or SAPI selection. This was caught in the Stage 013 review
+and fixed in Stage 014 with a small `patches/009-exclude-opcache-no-shm.patch`.
 
 ## Objective
 

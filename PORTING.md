@@ -186,22 +186,64 @@
   core `main/streams`, not SAPI-specific, so still needed). No new causes
   were fixed in this stage, per reviews/011's explicit instruction to
   reconfigure and re-baseline only. See `reviews/012-minimal-embed-sapi.md`.
-- Configure success is not compilation, linking, or execution success. 36
-  individual object files have been confirmed compiling in isolation across
-  all stages (re-verified under the new embed configuration); 9 known,
-  independent causes remain, none newly discovered, all already tracked.
-  Whether `ext/opcache` belongs in the minimal object list at all (Milestone
-  1 needs no bytecode caching) is unconfirmed and worth checking before
-  treating `sys/mman.h` as a fixed four-file scope.
+- Stage 13: an independent review (`reviews/013-codex-review-embed-rework.md`)
+  of the Stage 12 commit found a documentation/reality mismatch: Stage 12's
+  own task file claimed `ext/opcache/*` had disappeared from the object list,
+  but the generated Makefile still contained 15 OPcache objects and
+  `main/internal_functions.c` still registered `phpext_opcache_ptr` —
+  despite configure itself printing "No supported shared memory caching
+  support was found... Opcache will be disabled." That message never
+  actually excluded OPcache from the build; it only meant OPcache would
+  detect the missing backend and disable itself at PHP *startup*, not at
+  build time. The review also identified `--without-pcre-jit` as the
+  correct way to stop `ext/pcre/pcre2lib/pcre2_jit_compile.c` from needing
+  `sys/mman.h`, rather than patching its mmap usage directly. Verdict: keep
+  the Stage 12 commit, but do not treat OPcache as excluded until its
+  objects and module registration are actually gone; perform the
+  correction as its own isolated stage before resuming any other
+  compile-cause fixes.
+- Stage 14 (tasks/007) fixed the mismatch. Root cause:
+  `ext/opcache/config.m4` has no configure-time enable/disable flag of its
+  own — `PHP_NEW_EXTENSION([opcache], ...)` ran unconditionally, and the
+  shared-memory-backend detection a few lines later only ever gated a
+  warning message, never the extension registration itself. Fix
+  (`patches/009-exclude-opcache-no-shm.patch`): reuse that same,
+  already-correct detection (`php_cv_shm_ipc` /`php_cv_shm_mmap_posix` /
+  `php_cv_shm_mmap_anon`, all "no" on this target) to gate
+  `PHP_NEW_EXTENSION` and its dependent calls behind an `else` branch, so
+  OPcache is genuinely excluded when it could never work. Also added
+  `--without-pcre-jit` to `prepare-php`'s configure invocation — PCRE2's
+  `pcre2_jit_compile.c` remains structurally part of the bundled PCRE2
+  source list either way (compiled as an inert stub when JIT is off), but
+  no longer requires `sys/mman.h` or fails to compile. **Verified via the
+  official pipeline: `ext/opcache/*.lo` is absent from the Makefile,
+  `phpext_opcache_ptr` is absent from generated `main/internal_functions.c`,
+  and `pcre2_jit_compile.lo` now compiles cleanly.** A fresh full-tree
+  survey now shows **7 failing targets, down from 9**: `sys/mman.h`
+  (2 files — `Zend/zend_alloc.c`, `Zend/zend_fibers.c`), the remaining
+  `DIR`/`dirent` occurrences (4 files — `ext/spl/spl_directory.c`,
+  `main/php_ini.c`, `main/streams/glob_wrapper.c`,
+  `main/streams/userspace.c`), and `main/streams/xp_socket.c` (BSD sockets,
+  still deferred). Corrected the inaccurate OPcache claims in
+  `tasks/006-minimal-embed-sapi.md` and `reviews/012-minimal-embed-sapi.md`.
+  No other new compile cause was fixed in this stage, per the review's
+  explicit scope limit. See `reviews/014-exclude-opcache-and-pcre-jit.md`.
+- Configure success is not compilation, linking, or execution success. 37
+  individual object files have now been confirmed compiling in isolation
+  across all stages (including `pcre2_jit_compile.lo`, newly fixed in Stage
+  14); 7 known, independent causes remain, none newly discovered, all
+  already tracked: `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`),
+  the `DIR`/`dirent` remnants (4 files), and `main/streams/xp_socket.c`.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 8 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 9 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
   `patches/005-disable-dir-family.patch`,
   `patches/006-disable-network-sweep.patch`,
   `patches/007-fix-int32-conflict.patch`,
-  `patches/008-fix-syslog-constants.patch`. No optional PHP features are
+  `patches/008-fix-syslog-constants.patch`,
+  `patches/009-exclude-opcache-no-shm.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in

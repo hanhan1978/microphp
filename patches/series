@@ -7,3 +7,4 @@
 006-disable-network-sweep.patch
 007-fix-int32-conflict.patch
 008-fix-syslog-constants.patch
+009-exclude-opcache-no-shm.patch

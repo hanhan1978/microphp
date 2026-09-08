@@ -1,0 +1,131 @@
+Subject: Exclude OPcache from the build when no shared memory backend exists
+
+ext/opcache/config.m4 calls PHP_NEW_EXTENSION([opcache], ...) unconditionally,
+registering all of OPcache's source files and its module entry
+(phpext_opcache_ptr, generated into main/internal_functions.c) regardless of
+whether a working shared memory backend was found. A few lines later, the
+same file checks php_cv_shm_ipc / php_cv_shm_mmap_posix / php_cv_shm_mmap_anon
+and prints "No supported shared memory caching support was found... Opcache
+will be disabled" when all three are "no" -- but that warning is purely
+informational. It never actually removes the extension's objects or module
+registration from the build; OPcache is still fully compiled and linked in,
+and would only detect the missing shared memory backend and disable itself
+at PHP startup, not at build time.
+
+On this target none of the three backends exist (newlib has no SysV IPC
+shared memory, no POSIX shm_open, and no working mmap(MAP_ANON) -- confirmed
+by the existing configure checks themselves reporting "no" for all three),
+so OPcache can never do useful work here. Since Milestone 1 needs no bytecode
+caching in the first place, the correct fix is to stop building it entirely
+rather than let it compile only to self-disable at runtime.
+
+Fix: reuse the exact same, already-correct shared-memory-backend detection to
+gate the PHP_NEW_EXTENSION call (and its dependent PHP_ADD_EXTENSION_DEP /
+JIT build-dir / header-install calls) behind an else branch of the existing
+if, instead of letting them run unconditionally before the check. When no
+backend is found, only the warning fires now, matching what it always
+claimed to do.
+
+Resolves: ext/opcache/*.lo entries (ZendAccelerator.c, zend_accelerator_module.c,
+zend_shared_alloc.c, shared_alloc_mmap.c, and 11 more) appearing in
+PHP_GLOBAL_OBJS and phpext_opcache_ptr being registered in the generated
+main/internal_functions.c, despite configure's own message saying OPcache
+would be disabled.
+Depends on: none
+
+--- a/ext/opcache/config.m4	2026-09-08 09:14:20
++++ b/ext/opcache/config.m4	2026-09-08 09:14:20
+@@ -320,47 +320,57 @@
+   AS_CASE([$ac_cv_search_shm_open], ["none required"|no], [],
+     [PHP_EVAL_LIBLINE([$ac_cv_search_shm_open])])
+ ])
+-
+-PHP_NEW_EXTENSION([opcache], m4_normalize([
+-    shared_alloc_mmap.c
+-    shared_alloc_posix.c
+-    shared_alloc_shm.c
+-    zend_accelerator_api.c
+-    zend_accelerator_blacklist.c
+-    zend_accelerator_debug.c
+-    zend_accelerator_hash.c
+-    zend_accelerator_module.c
+-    zend_accelerator_util_funcs.c
+-    zend_file_cache.c
+-    zend_persist_calc.c
+-    zend_persist.c
+-    zend_shared_alloc.c
+-    ZendAccelerator.c
+-    $ZEND_JIT_SRC
+-  ]),
+-  [no],,
+-  [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 $JIT_CFLAGS],,
+-  [yes])
+ 
+-PHP_ADD_EXTENSION_DEP(opcache, date)
+-PHP_ADD_EXTENSION_DEP(opcache, pcre)
+-
++dnl MicroPHP: PHP_NEW_EXTENSION below was previously called unconditionally,
++dnl regardless of the shared-memory-backend check a few lines below it -- the
++dnl AC_MSG_WARN there only ever informed the user that opcache would disable
++dnl itself at runtime; it never prevented the extension's objects and module
++dnl registration from entering the build. On this target no supported shared
++dnl memory backend exists (confirmed: all three of php_cv_shm_ipc,
++dnl php_cv_shm_mmap_posix, php_cv_shm_mmap_anon are "no"), so opcache can
++dnl never do useful work here regardless. Reuse that same, already-correct
++dnl detection to gate the extension's registration itself, not just the
++dnl warning about it. See reviews/014-exclude-opcache-and-pcre-jit.md.
+ if test "$php_cv_shm_ipc" != "yes" && test "$php_cv_shm_mmap_posix" != "yes" && test "$php_cv_shm_mmap_anon" != "yes"; then
+   AC_MSG_WARN(m4_text_wrap([
+     No supported shared memory caching support was found when configuring
+     opcache. Opcache will be disabled.
+   ]))
+-fi
+-
+-AS_VAR_IF([PHP_OPCACHE_JIT], [yes], [
+-  PHP_ADD_BUILD_DIR([
+-    $ext_builddir/jit
+-    $ext_builddir/jit/ir
++else
++  PHP_NEW_EXTENSION([opcache], m4_normalize([
++      shared_alloc_mmap.c
++      shared_alloc_posix.c
++      shared_alloc_shm.c
++      zend_accelerator_api.c
++      zend_accelerator_blacklist.c
++      zend_accelerator_debug.c
++      zend_accelerator_hash.c
++      zend_accelerator_module.c
++      zend_accelerator_util_funcs.c
++      zend_file_cache.c
++      zend_persist_calc.c
++      zend_persist.c
++      zend_shared_alloc.c
++      ZendAccelerator.c
++      $ZEND_JIT_SRC
++    ]),
++    [no],,
++    [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 $JIT_CFLAGS],,
++    [yes])
++
++  PHP_ADD_EXTENSION_DEP(opcache, date)
++  PHP_ADD_EXTENSION_DEP(opcache, pcre)
++
++  AS_VAR_IF([PHP_OPCACHE_JIT], [yes], [
++    PHP_ADD_BUILD_DIR([
++      $ext_builddir/jit
++      $ext_builddir/jit/ir
++    ])
++    AS_VAR_IF([PHP_THREAD_SAFETY], [yes], [
++      PHP_ADD_BUILD_DIR([$ext_builddir/jit/tls])
++    ])
++    PHP_ADD_MAKEFILE_FRAGMENT([$ext_srcdir/jit/Makefile.frag])
+   ])
+-  AS_VAR_IF([PHP_THREAD_SAFETY], [yes], [
+-    PHP_ADD_BUILD_DIR([$ext_builddir/jit/tls])
+-  ])
+-  PHP_ADD_MAKEFILE_FRAGMENT([$ext_srcdir/jit/Makefile.frag])
+-])
+ 
+-PHP_INSTALL_HEADERS([ext/opcache], [zend_accelerator_api.h])
++  PHP_INSTALL_HEADERS([ext/opcache], [zend_accelerator_api.h])
++fi

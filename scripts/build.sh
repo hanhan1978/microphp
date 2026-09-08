@@ -29,7 +29,11 @@ case "$stage" in
         # No standalone SAPI binary will ever run on Pico; embed a static
         # libphp.a into platform/pico's own C main() instead. See
         # reviews/011-codex-direction-review.md and reviews/012-minimal-embed-sapi.md.
-        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg) 2>&1 | tee logs/php-configure.log
+        # PCRE JIT needs sys/mman.h and executable-memory support this target
+        # doesn't have; the bundled pcre2_jit_compile.c still builds (as an
+        # inert stub) but no longer touches mman.h once JIT is off. See
+        # reviews/014-exclude-opcache-and-pcre-jit.md.
+        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg --without-pcre-jit) 2>&1 | tee logs/php-configure.log
         ;;
     php)
         if [[ ! -x platform/pico/build-php.sh ]]; then

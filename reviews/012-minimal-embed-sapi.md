@@ -154,3 +154,13 @@ equivalent, selecting only the sources needed for the first execution
 target, building a real `platform/pico/build-php.sh` entry point, and
 deciding the `_sbrk`/heap strategy — remains the larger work ahead of
 attempting an actual link.
+
+**Update (Stage 014, `reviews/014-exclude-opcache-and-pcre-jit.md`):** this
+was addressed directly. `ext/opcache` had no configure-time enable/disable
+flag at all — `PHP_NEW_EXTENSION([opcache], ...)` in `ext/opcache/config.m4`
+ran unconditionally regardless of `--disable-all` or SAPI selection; the
+"Opcache will be disabled" warning printed alongside it never actually
+excluded its objects or module registration. `patches/009-exclude-opcache-no-shm.patch`
+gates that call behind the same shared-memory-backend detection the warning
+already used. Combined with `--without-pcre-jit`, this reduced the full-tree
+survey from 9 failing targets (this stage's count) to 7.
