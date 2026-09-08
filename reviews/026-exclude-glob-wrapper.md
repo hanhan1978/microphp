@@ -7,6 +7,18 @@ excluded and the real build advances past it, then stops at a different,
 already-known, out-of-scope cause. PHP library linking, Pico firmware
 linking, and device execution all remain unverified.
 
+**Correction (Stage 028, see `reviews/027-codex-review-glob-wrapper-exclusion.md`
+and `reviews/028-correct-glob-wrapper-windows-guard.md`):** the first version
+of `patches/012-exclude-glob-wrapper.patch` guarded
+`ext/standard/basic_functions.c`'s registration and
+`main/streams/php_stream_glob_wrapper.h`'s declarations with a bare `#ifdef
+HAVE_DIRENT_H`, which would also have hidden the wrapper on Windows — a
+supported upstream platform that compiles `glob_wrapper.c` unconditionally
+via `win32/build/config.w32` and never sets `HAVE_DIRENT_H`. This document
+has been updated in place to describe the corrected, accepted three-way
+boundary (Windows / Unix-with-dirent / no-dirent-non-Windows); see the
+"Chosen change" section below for the corrected guards.
+
 ## Result
 
 Added `patches/012-exclude-glob-wrapper.patch`. With all twelve accepted
@@ -92,22 +104,36 @@ this target without a filesystem, which does not exist yet.
   `PHP_ADD_SOURCES([main/streams], ...)` at line ~1693, in the same file
   and well after.
 - **`ext/standard/basic_functions.c`**: guards the `"glob"` wrapper
-  registration line with `#ifdef HAVE_DIRENT_H`, matching the style
-  already used just above it for the `syslog` MINIT submodule
-  (`#ifdef HAVE_SYSLOG_H`).
+  registration line with `#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)`
+  — this file's own established convention is `PHP_WIN32` (used
+  unconditionally throughout the file, never `ZEND_WIN32`), so the guard
+  follows it rather than introducing a different macro. This keeps
+  registration on Windows, which retains the wrapper via its own dirent
+  compatibility layer without ever setting `HAVE_DIRENT_H`.
 - **`main/streams/plain_wrapper.c`**: removes the
   `STREAM_USE_GLOB_DIR_OPEN` delegation from the no-dirent, non-Windows
   `php_plain_files_dir_opener()` (the `#else` arm of `#if
   defined(ZEND_WIN32) || defined(HAVE_DIRENT_H)`), which now
   unconditionally returns `NULL` — the same result it already gave for
   every other open request on this target. The has-dirent-or-Windows
-  opener earlier in the same file is untouched.
+  opener earlier in the same file, and the boundary condition itself, are
+  both untouched.
 - **`main/streams/php_stream_glob_wrapper.h`**: wraps every declaration
   (`php_glob_stream_wrapper`, `php_glob_stream_ops`, and the three
-  `php_glob_stream_get_*` prototypes/macros) in `#ifdef HAVE_DIRENT_H`, so
-  a future accidental reference on a no-dirent target fails at compile
-  time with a clear "undeclared" error rather than silently linking
-  against a wrapper that no longer exists.
+  `php_glob_stream_get_*` prototypes/macros) in
+  `#if defined(ZEND_WIN32) || defined(HAVE_DIRENT_H)` — mirroring
+  `plain_wrapper.c`'s own boundary for the directory opener that
+  references these exact declarations, rather than inventing a new target
+  macro. A future accidental reference on the no-dirent, non-Windows
+  target now fails at compile time with a clear "undeclared" error;
+  Windows and has-dirent Unix both retain the declarations unchanged.
+
+This gives a three-way boundary, verified from the patched source: Windows
+(`PHP_WIN32`/`ZEND_WIN32` defined, `HAVE_DIRENT_H` unset) retains
+declarations, registration, and the compiled source object via
+`win32/build/config.w32`; Unix with `dirent.h` (`HAVE_DIRENT_H` set)
+retains all three via the autoconf path; the no-dirent, non-Windows
+bare-metal target (neither macro set) gets none of the three.
 
 No `DT_*` fallback constants, no fake `struct dirent`, and no fake
 directory API were introduced — `main/streams/glob_wrapper.c` itself is
@@ -193,7 +219,13 @@ introduced. The two `php_plain_files_dir_opener()` definitions in
 defined(ZEND_WIN32) || defined(HAVE_DIRENT_H)` / `#else` pair; if a future
 PHP version restructures this into a single definition or changes the
 guard condition, this patch will fail to apply cleanly (visible
-immediately) rather than silently patching the wrong branch.
+immediately) rather than silently patching the wrong branch. The
+`ext/standard/basic_functions.c` and `main/streams/php_stream_glob_wrapper.h`
+guards now depend on `PHP_WIN32`/`ZEND_WIN32` staying defined together on
+Windows builds (the same assumption upstream's own `plain_wrapper.c`
+boundary already makes) — this was the specific gap `reviews/027` caught in
+the first version of this patch, which used a bare `HAVE_DIRENT_H` and
+would have silently dropped the wrapper on Windows.
 
 ## Next stage
 

@@ -395,17 +395,42 @@
   `main/streams/php_stream_glob_wrapper.h`'s declarations. `configure.ac`
   now builds `main/streams`'s `PHP_ADD_SOURCES` list in a shell variable,
   appending `glob_wrapper.c` only when `$ac_cv_header_dirent_h = yes`
-  (the same pattern `patches/010` established for `ext/spl/config.m4`);
-  the wrapper registration and header declarations are guarded with
-  `#ifdef HAVE_DIRENT_H`; the no-dirent plain-wrapper opener now
-  unconditionally returns `NULL` instead of delegating. No `DT_*` fallback
-  constants or fake `struct dirent`/directory API were introduced.
-  **`main/streams/glob_wrapper.lo` is absent from the generated Makefile;
-  the other nine `main/streams` objects remain.** Running the official
-  `scripts/build.sh php` now advances past it — before stopping at
-  `main/streams/userspace.c`'s `DT_UNKNOWN` usage, a different,
-  already-known, out-of-scope cause from `reviews/007`'s original survey.
-  See `reviews/026-exclude-glob-wrapper.md`.
+  (the same pattern `patches/010` established for `ext/spl/config.m4`).
+  No `DT_*` fallback constants or fake `struct dirent`/directory API were
+  introduced. **`main/streams/glob_wrapper.lo` is absent from the
+  generated Makefile; the other nine `main/streams` objects remain.**
+  Running the official `scripts/build.sh php` now advances past it —
+  before stopping at `main/streams/userspace.c`'s `DT_UNKNOWN` usage, a
+  different, already-known, out-of-scope cause from `reviews/007`'s
+  original survey. See `reviews/026-exclude-glob-wrapper.md`.
+- Stage 27: an independent review
+  (`reviews/027-codex-review-glob-wrapper-exclusion.md`) requested changes
+  before accepting Stage 26: the wrapper registration and header
+  declaration guards used a bare `#ifdef HAVE_DIRENT_H`, which would also
+  hide the wrapper on Windows — a supported upstream platform that
+  compiles `main/streams/glob_wrapper.c` unconditionally via
+  `win32/build/config.w32` and never sets `HAVE_DIRENT_H`. Also flagged:
+  `git show --check` reported whitespace defects in the patch payload.
+- Stage 28 corrected `patches/012-exclude-glob-wrapper.patch` in place (no
+  new patch number — a fix to the not-yet-fully-accepted Stage 26 patch).
+  Widened `ext/standard/basic_functions.c`'s guard to
+  `#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)` (matching that file's
+  own established `PHP_WIN32` convention) and
+  `main/streams/php_stream_glob_wrapper.h`'s guard to
+  `#if defined(ZEND_WIN32) || defined(HAVE_DIRENT_H)` (mirroring
+  `main/streams/plain_wrapper.c`'s own pre-existing boundary for the
+  directory opener that references these exact declarations), giving a
+  three-way outcome: Windows and has-dirent Unix both keep declarations,
+  registration, and (for Unix) the compiled object; the no-dirent,
+  non-Windows bare-metal target keeps none of the three, unchanged from
+  Stage 26. Also regenerated the patch's diff hunks with zero context
+  lines, eliminating the "space before tab in indent" warnings that a
+  tab-indented codebase's unified-diff context lines otherwise produce
+  when the `.patch` file itself is committed as text (`git diff --check`
+  now reports zero warnings). Re-verified via the official
+  `prepare-php` and `build.sh php` paths that the bare-metal target still
+  stops at the identical `main/streams/userspace.c:1354` failure. See
+  `reviews/028-correct-glob-wrapper-windows-guard.md`.
 - Configure success is not compilation, linking, or execution success. 47+
   individual object files have been confirmed compiling in isolation across
   all stages (plus `ext/uri/uriparser`'s full source set and much of
