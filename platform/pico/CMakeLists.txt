@@ -11,3 +11,29 @@ target_link_libraries(microphp_platform_probe pico_stdlib)
 pico_enable_stdio_usb(microphp_platform_probe 1)
 pico_enable_stdio_uart(microphp_platform_probe 0)
 pico_add_extra_outputs(microphp_platform_probe)
+
+# Milestone 1: link the embed-SAPI PHP static library built separately by
+# scripts/build.sh's "php" stage from build/php-src's own Makefile
+# (arm-none-eabi cross toolchain, --enable-embed=static). Linking against
+# pico_stdlib (with USB stdio enabled, the same as the stage 0 probe above)
+# retargets the standard C library's write()/fwrite() calls, which is why
+# sapi/embed is reused unmodified here instead of a new Pico-specific SAPI
+# -- see reviews/016-pico-embed-integration.md for the full reasoning.
+# libphp.a does not exist until build/php-src's own build succeeds; as of
+# reviews/016 that build stops earlier (a known, separate DIR/dirent cause),
+# so this target is written but not yet verified to configure or link.
+set(MICROPHP_PHP_SRC_DIR "${CMAKE_SOURCE_DIR}/../../build/php-src")
+set(MICROPHP_PHP_LIB "${MICROPHP_PHP_SRC_DIR}/.libs/libphp.a")
+
+add_executable(microphp main_php.c)
+target_include_directories(microphp PRIVATE
+    "${MICROPHP_PHP_SRC_DIR}"
+    "${MICROPHP_PHP_SRC_DIR}/main"
+    "${MICROPHP_PHP_SRC_DIR}/Zend"
+    "${MICROPHP_PHP_SRC_DIR}/TSRM"
+)
+target_link_libraries(microphp pico_stdlib "${MICROPHP_PHP_LIB}" m)
+target_link_options(microphp PRIVATE "LINKER:-Map=microphp.map")
+pico_enable_stdio_usb(microphp 1)
+pico_enable_stdio_uart(microphp 0)
+pico_add_extra_outputs(microphp)

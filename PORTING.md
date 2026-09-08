@@ -228,12 +228,50 @@
   `tasks/006-minimal-embed-sapi.md` and `reviews/012-minimal-embed-sapi.md`.
   No other new compile cause was fixed in this stage, per the review's
   explicit scope limit. See `reviews/014-exclude-opcache-and-pcre-jit.md`.
+- Stage 15: an independent review (`reviews/015-codex-review-opcache-pcre-exclusion.md`)
+  accepted the Stage 14 commit (noting the `tasks/007` acceptance criterion
+  about `pcre2_jit_compile.lo` disappearing entirely was itself slightly
+  inaccurate — PCRE2's bundled source list always includes this file; the
+  correct, met criterion is that it compiles without `sys/mman.h` once JIT
+  is off) and directed the next stage: establish the real Pico firmware
+  integration boundary — an official `scripts/build.sh php`, a Pico SDK
+  CMake target consuming the PHP build output, a minimal firmware entry
+  point, and a documented heap strategy — explicitly forbidding a return to
+  broad full-tree POSIX-gap stubbing.
+- Stage 16 implemented that boundary. Decision: reuse `sapi/embed` unmodified
+  rather than create a new `sapi/microphp` — its I/O
+  (`write()`/`fwrite()`/`fprintf(stderr,...)`) is standard C library calls
+  that the already-validated Stage 0 probe's `pico_stdlib` +
+  `pico_enable_stdio_usb` linkage already retargets to USB serial at the C
+  library layer, with no SAPI-level changes needed; `zend_signal_startup()`
+  already compiles cleanly on this target and `signal(SIGPIPE, SIG_IGN)` is
+  already conditionally compiled. Added `platform/pico/main_php.c` (explicit
+  `php_embed_init()`/`zend_eval_string()`/`php_embed_shutdown()` sequence
+  executing a fixed, compiled-in script — no filesystem exists yet), a new
+  `microphp` CMake target in `platform/pico/CMakeLists.txt` (alongside the
+  untouched Stage 0 probe target, linking `build/php-src/.libs/libphp.a`),
+  and the official `platform/pico/build-php.sh` entry point for
+  `scripts/build.sh php`. Documented (but did not yet verify) the
+  internal-RAM heap decision: the final Pico executable link must *not* use
+  `--specs=nosys.specs` (that was only ever needed for `build/php-src`'s own
+  compile-time checks) so that Pico SDK's own `_sbrk`, already proven
+  working by every ordinary `pico_stdlib` program's `malloc()`, backs the
+  real heap instead. **Ran the real command**: `scripts/build.sh php` builds
+  most of PHP, then stops explicitly at `ext/spl/spl_directory.c`'s
+  `DT_DIR`/`DT_REG` (a `reviews/014`-tracked cause), proving it genuinely
+  reachable from the real firmware path — deliberately left unfixed, per
+  this stage's scope limit. The Pico/CMake link step, `php_embed_init()`,
+  script execution, and device execution were never reached. See
+  `reviews/016-pico-embed-integration.md`.
 - Configure success is not compilation, linking, or execution success. 37
-  individual object files have now been confirmed compiling in isolation
-  across all stages (including `pcre2_jit_compile.lo`, newly fixed in Stage
-  14); 7 known, independent causes remain, none newly discovered, all
-  already tracked: `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`),
-  the `DIR`/`dirent` remnants (4 files), and `main/streams/xp_socket.c`.
+  individual object files have been confirmed compiling in isolation across
+  all stages; `scripts/build.sh php` now exists and reproducibly reaches
+  `ext/spl/spl_directory.c` as the first real blocker on the actual firmware
+  build path. 7 known, independent causes remain, none newly discovered:
+  `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`), the `DIR`/`dirent`
+  remnants (4 files, now confirmed reachable in build order — `spl_directory.c`
+  first), and `main/streams/xp_socket.c`. The Pico SDK CMake `microphp`
+  target and the `_sbrk`/heap strategy remain unexercised and unverified.
 - PHP compilation, linking, startup, and execution remain unverified.
 - 9 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
