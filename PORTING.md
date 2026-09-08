@@ -375,24 +375,54 @@
   `main/streams/glob_wrapper.c`'s `DT_UNKNOWN` usage, a different,
   already-known, out-of-scope cause from `reviews/007`'s original survey.
   See `reviews/024-disable-ini-scandir.md`.
-- Configure success is not compilation, linking, or execution success. 45+
+- Stage 25: an independent review
+  (`reviews/025-codex-review-ini-scan-guard.md`) accepted the Stage 24 INI
+  scan-directory guard and directed the next stage: exclude the `glob://`
+  directory stream wrapper (`main/streams/glob_wrapper.c`) when
+  `HAVE_DIRENT_H` is unavailable, preferring full exclusion over defining
+  `DT_UNKNOWN` to an arbitrary value, and removing the no-dirent
+  `plain_wrapper.c` delegation into it.
+- Stage 26 accepted a twelfth patch,
+  `patches/012-exclude-glob-wrapper.patch`. Read every reference to
+  `php_glob_stream_wrapper`, `php_glob_stream_ops`, the three
+  `php_glob_stream_get_*` helpers, and `STREAM_USE_GLOB_DIR_OPEN`: found
+  four reference points — `ext/standard/basic_functions.c`'s unconditional
+  `"glob"` registration; `main/streams/plain_wrapper.c`'s **two**
+  `php_plain_files_dir_opener()` definitions (only the no-dirent,
+  non-Windows `#else` arm needed changing — the has-dirent-or-Windows arm
+  is untouched); `ext/spl/spl_directory.c`'s references, already moot
+  since that file is excluded by `patches/010`; and
+  `main/streams/php_stream_glob_wrapper.h`'s declarations. `configure.ac`
+  now builds `main/streams`'s `PHP_ADD_SOURCES` list in a shell variable,
+  appending `glob_wrapper.c` only when `$ac_cv_header_dirent_h = yes`
+  (the same pattern `patches/010` established for `ext/spl/config.m4`);
+  the wrapper registration and header declarations are guarded with
+  `#ifdef HAVE_DIRENT_H`; the no-dirent plain-wrapper opener now
+  unconditionally returns `NULL` instead of delegating. No `DT_*` fallback
+  constants or fake `struct dirent`/directory API were introduced.
+  **`main/streams/glob_wrapper.lo` is absent from the generated Makefile;
+  the other nine `main/streams` objects remain.** Running the official
+  `scripts/build.sh php` now advances past it — before stopping at
+  `main/streams/userspace.c`'s `DT_UNKNOWN` usage, a different,
+  already-known, out-of-scope cause from `reviews/007`'s original survey.
+  See `reviews/026-exclude-glob-wrapper.md`.
+- Configure success is not compilation, linking, or execution success. 47+
   individual object files have been confirmed compiling in isolation across
   all stages (plus `ext/uri/uriparser`'s full source set and much of
-  `main/`, now newly reached and compiling cleanly per Stage 24's real
-  build attempt), a separate `microphp_allocator_probe` target that fully
+  `main/`), a separate `microphp_allocator_probe` target that fully
   compiles and links (PHP-independent), and `main_php.c.o` (PHP-dependent,
   warning-free). `scripts/build.sh php` reproducibly reaches
-  `main/streams/glob_wrapper.c` as the current first blocker on the actual
-  firmware build path — `ext/spl/spl_directory.c` and `main/php_ini.c`'s
-  scan-directory block are no longer reachable, having been excluded
-  rather than fixed. 5 known, independent causes remain, none newly
-  discovered: `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`),
-  the remaining `DT_UNKNOWN` occurrences (`main/streams/glob_wrapper.c`,
-  `main/streams/userspace.c`), and `main/streams/xp_socket.c`. The Pico
+  `main/streams/userspace.c` as the current first blocker on the actual
+  firmware build path — `ext/spl/spl_directory.c`, `main/php_ini.c`'s
+  scan-directory block, and `main/streams/glob_wrapper.c` are no longer
+  reachable, having been excluded rather than fixed. 4 known, independent
+  causes remain, none newly discovered: `sys/mman.h` (`Zend/zend_alloc.c`,
+  `Zend/zend_fibers.c`), the remaining `DT_UNKNOWN` occurrence
+  (`main/streams/userspace.c`), and `main/streams/xp_socket.c`. The Pico
   SDK CMake `microphp` target's full link remains unexercised, since it
   needs `libphp.a`, which does not yet exist.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 11 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 12 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -402,7 +432,8 @@
   `patches/008-fix-syslog-constants.patch`,
   `patches/009-exclude-opcache-no-shm.patch`,
   `patches/010-exclude-spl-directory.patch`,
-  `patches/011-disable-ini-scandir.patch`. No optional PHP features are
+  `patches/011-disable-ini-scandir.patch`,
+  `patches/012-exclude-glob-wrapper.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in

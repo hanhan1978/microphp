@@ -1,0 +1,151 @@
+Subject: Exclude the glob:// directory stream wrapper when dirent.h is absent
+
+main/streams/glob_wrapper.c implements the glob:// stream wrapper, whose
+read callback (php_glob_stream_read) produces php_stream_dirent records
+and assigns ent->d_type = DT_UNKNOWN unconditionally -- a directory
+enumeration feature this target cannot support (no dirent.h, confirmed
+absent since reviews/001; the plain directory opener already returns NULL
+for the same reason, per patches/003/005). reviews/025 directed excluding
+the wrapper as a complete unit rather than defining DT_UNKNOWN to an
+arbitrary value, which would make an unusable feature appear compiled and
+leave the same no-dirent assumption in later callbacks.
+
+Investigation before patching (per this project's own review discipline):
+grepped every reference to php_glob_stream_wrapper, php_glob_stream_ops,
+and the three php_glob_stream_get_* helpers across the whole tree. Four
+reference points found, not just the wrapper's own definition:
+
+1. ext/standard/basic_functions.c registers "glob" unconditionally in
+   PHP_MINIT_FUNCTION(basic).
+2. main/streams/plain_wrapper.c's has-dirent-or-Windows
+   php_plain_files_dir_opener() delegates STREAM_USE_GLOB_DIR_OPEN to the
+   glob wrapper -- left untouched, since HAVE_DIRENT_H is true (or the
+   platform is Windows) whenever that function is the one actually
+   compiled.
+3. The same file's no-dirent, non-Windows php_plain_files_dir_opener()
+   (the #else arm of #if defined(ZEND_WIN32) || defined(HAVE_DIRENT_H))
+   makes the exact same delegation call -- this is the one that runs on
+   this target, and the one that needed fixing.
+4. ext/spl/spl_directory.c also references php_glob_stream_ops and two of
+   the helpers, but that whole file is already excluded from this build by
+   patches/010-exclude-spl-directory.patch, so it needed no separate
+   change here.
+
+Fix, four files:
+
+- configure.ac: builds main/streams's PHP_ADD_SOURCES list in a shell
+  variable and only appends glob_wrapper.c when
+  $ac_cv_header_dirent_h = yes -- the same cache variable and pattern
+  patches/010 already established for ext/spl/config.m4, confirmed
+  available in time since configure.ac's own AC_CHECK_HEADERS([dirent.h])
+  call (line ~374) runs long before this PHP_ADD_SOURCES call (line
+  ~1693). main/streams/glob_wrapper.c itself is untouched and simply never
+  compiled on this target.
+- ext/standard/basic_functions.c: guards the "glob" wrapper registration
+  with #ifdef HAVE_DIRENT_H, the same style already used just above it for
+  the syslog MINIT submodule.
+- main/streams/plain_wrapper.c: removes the STREAM_USE_GLOB_DIR_OPEN
+  delegation from the no-dirent, non-Windows php_plain_files_dir_opener(),
+  which now unconditionally returns NULL, same as it already did for every
+  other open request. The has-dirent-or-Windows opener earlier in the same
+  file is untouched.
+- main/streams/php_stream_glob_wrapper.h: wraps every declaration
+  (php_glob_stream_wrapper, php_glob_stream_ops, and the three
+  php_glob_stream_get_* prototypes/macros) in #ifdef HAVE_DIRENT_H, so any
+  future accidental reference on a no-dirent target fails at compile time
+  with a clear "undeclared" error instead of silently linking against a
+  wrapper that no longer exists.
+
+No fallback DT_* constants, fake struct dirent, or fake directory API were
+introduced. No filesystem, VFS, flash, or SD storage was implemented.
+
+Resolves: "'DT_UNKNOWN' undeclared" in main/streams/glob_wrapper.c, without
+this patch touching that file at all -- it is now simply never compiled on
+this target.
+Depends on: none
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -1690,18 +1690,17 @@
+   [PHP_FASTCGI_OBJS],
+   [no])
+
+-PHP_ADD_SOURCES([main/streams], m4_normalize([
+-    cast.c
+-    filter.c
+-    glob_wrapper.c
+-    memory.c
+-    mmap.c
+-    plain_wrapper.c
+-    streams.c
+-    transports.c
+-    userspace.c
+-    xp_socket.c
+-  ]),
++dnl MicroPHP: glob_wrapper.c (the glob:// stream wrapper) enumerates directory
++dnl entries via struct dirent and cannot do real work on a target with no
++dnl dirent.h. ac_cv_header_dirent_h is already set by this file's own
++dnl AC_CHECK_HEADERS([dirent.h ...]) earlier in configure.ac. See
++dnl reviews/025-codex-review-ini-scan-guard.md.
++main_streams_sources="cast.c filter.c memory.c mmap.c plain_wrapper.c streams.c transports.c userspace.c xp_socket.c"
++if test "$ac_cv_header_dirent_h" = "yes"; then
++  main_streams_sources="$main_streams_sources glob_wrapper.c"
++fi
++
++PHP_ADD_SOURCES([main/streams], [$main_streams_sources],
+   [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1])
+
+ PHP_ADD_SOURCES([/main],
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -341,7 +341,9 @@
+
+ 	php_register_url_stream_wrapper("php", &php_stream_php_wrapper);
+ 	php_register_url_stream_wrapper("file", &php_plain_files_wrapper);
++#ifdef HAVE_DIRENT_H
+ 	php_register_url_stream_wrapper("glob", &php_glob_stream_wrapper);
++#endif
+ 	php_register_url_stream_wrapper("data", &php_stream_rfc2397_wrapper);
+ 	php_register_url_stream_wrapper("http", &php_stream_http_wrapper);
+ 	php_register_url_stream_wrapper("ftp", &php_stream_ftp_wrapper);
+
+--- a/main/streams/plain_wrapper.c
++++ b/main/streams/plain_wrapper.c
+@@ -1157,10 +1157,9 @@
+ static php_stream *php_plain_files_dir_opener(php_stream_wrapper *wrapper, const char *path, const char *mode,
+ 		int options, zend_string **opened_path, php_stream_context *context STREAMS_DC)
+ {
+-	if (options & STREAM_USE_GLOB_DIR_OPEN) {
+-		return php_glob_stream_wrapper.wops->dir_opener((php_stream_wrapper*)&php_glob_stream_wrapper, path, mode, options, opened_path, context STREAMS_REL_CC);
+-	}
+-
++	/* MicroPHP: no dirent.h means no directory enumeration, and the glob://
++	 * wrapper it would delegate to is excluded from this build (see
++	 * reviews/025-codex-review-ini-scan-guard.md). Do not delegate. */
+ 	return NULL;
+ }
+ #endif
+
+--- a/main/streams/php_stream_glob_wrapper.h
++++ b/main/streams/php_stream_glob_wrapper.h
+@@ -14,6 +14,13 @@
+    +----------------------------------------------------------------------+
+  */
+
++/* MicroPHP: the glob:// stream wrapper (main/streams/glob_wrapper.c) enumerates
++ * directory entries and is excluded from this build when dirent.h is
++ * unavailable (see reviews/025-codex-review-ini-scan-guard.md). Guarding these
++ * declarations too means any accidental reference on a no-dirent target is a
++ * compile-time error, not a silent link-time gap. */
++#ifdef HAVE_DIRENT_H
++
+ PHPAPI extern const php_stream_wrapper php_glob_stream_wrapper;
+ PHPAPI extern const php_stream_ops     php_glob_stream_ops;
+
+@@ -29,3 +36,5 @@
+ #define php_glob_stream_get_count(stream, pflags)	_php_glob_stream_get_count((stream), (pflags) STREAMS_CC)
+
+ END_EXTERN_C()
++
++#endif /* HAVE_DIRENT_H */
