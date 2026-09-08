@@ -8,3 +8,4 @@
 007-fix-int32-conflict.patch
 008-fix-syslog-constants.patch
 009-exclude-opcache-no-shm.patch
+010-exclude-spl-directory.patch

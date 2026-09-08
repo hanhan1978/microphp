@@ -1,0 +1,181 @@
+Subject: Exclude spl_directory.c's filesystem classes when dirent.h is absent
+
+ext/spl/spl_directory.c (SplFileInfo, DirectoryIterator, FilesystemIterator,
+RecursiveDirectoryIterator, GlobIterator, SplFileObject, SplTempFileObject)
+uses DIR/struct dirent/DT_DIR/DT_REG unconditionally and cannot do real work
+without a filesystem, which this target does not have (no dirent.h --
+confirmed via reviews/001's configure log and reviews/006's investigation
+of the same gap elsewhere). Unlike main/network.c (patches/004) or the
+DIR/dirent family already disabled in main/ and Zend/ (patches/003, 005),
+nobody had yet addressed this specific ext/spl file, which reviews/016's
+first real firmware build attempt reached and stopped at
+(reviews/016-pico-embed-integration.md).
+
+Investigation before patching (per this project's own review discipline):
+grepped every other ext/spl/*.c and *.h file for spl_filesystem_object, the
+seven spl_ce_* class entry globals spl_directory.h declares extern, and any
+function defined only in spl_directory.c. None found outside
+spl_directory.c itself and its one consumer, php_spl.c -- confirming these
+seven classes can be excluded as one unit without leaving unresolved
+references elsewhere in the extension.
+
+php_spl.c had three separate reference points, not the two visible from a
+narrow grep for the MINIT call alone:
+1. #include "spl_directory.h"
+2. PHP_MINIT(spl_directory)(...) inside PHP_MINIT_FUNCTION(spl)
+3. All seven spl_ce_* entries again, via the SPL_ADD_CLASS(ClassName, ...)
+   macro used inside the SPL_LIST_CLASSES() macro that backs the
+   spl_classes() userland function (found only by actually attempting the
+   compile after the first two guards -- macro-expanded spl_ce_ ## name
+   token-pasting doesn't show up in a literal grep for "spl_ce_ClassName").
+
+Fix, three files:
+
+- ext/spl/config.m4: build the PHP_NEW_EXTENSION source list in a shell
+  variable and only append spl_directory.c when
+  $ac_cv_header_dirent_h = yes -- the same cache variable the main
+  configure.ac's own AC_CHECK_HEADERS([dirent.h ...]) already sets, and
+  which is confirmed (by inspecting the generated configure script's line
+  numbers) to run before ext/spl/config.m4's own PHP_NEW_EXTENSION call, so
+  the value is already available.
+- ext/spl/php_spl.c: guard the #include and the PHP_MINIT(spl_directory)
+  call with #ifdef HAVE_DIRENT_H (the resulting C preprocessor define).
+- ext/spl/php_spl.c: introduce a small SPL_ADD_DIR_CLASS() wrapper macro,
+  defined to either forward to the real SPL_ADD_CLASS() or expand to
+  nothing depending on HAVE_DIRENT_H, and route exactly the same seven
+  class names through it inside SPL_LIST_CLASSES() -- so spl_classes()
+  only ever lists classes that were actually registered, never a name with
+  no backing class entry.
+
+No DT_DIR/DT_REG fallback constants were added, and no fabricated struct
+dirent was introduced -- the classes that need real directory support are
+excluded, not made to pretend they work.
+
+Resolves: "'DT_DIR'/'DT_REG' undeclared" in ext/spl/spl_directory.c, without
+this patch touching that file at all -- it is now simply never compiled on
+this target.
+Depends on: none
+
+--- a/ext/spl/config.m4	2026-09-08 14:52:03
++++ b/ext/spl/config.m4	2026-09-08 14:52:03
+@@ -1,15 +1,20 @@
+-PHP_NEW_EXTENSION([spl], m4_normalize([
+-    php_spl.c
+-    spl_array.c
+-    spl_directory.c
+-    spl_dllist.c
+-    spl_exceptions.c
+-    spl_fixedarray.c
+-    spl_functions.c
+-    spl_heap.c
+-    spl_iterators.c
+-    spl_observer.c
+-  ]),
++dnl MicroPHP: spl_directory.c (SplFileInfo, DirectoryIterator,
++dnl FilesystemIterator, RecursiveDirectoryIterator, GlobIterator,
++dnl SplFileObject, SplTempFileObject) uses DIR/struct dirent/DT_DIR/DT_REG
++dnl unconditionally and cannot do real work on a target with no dirent.h.
++dnl ac_cv_header_dirent_h is already set by the main configure.ac's
++dnl AC_CHECK_HEADERS([dirent.h ...]) by the time this file runs. Every other
++dnl SPL source file was checked (grep across ext/spl/*.c and *.h) and none
++dnl references spl_ce_SplFileInfo, spl_ce_DirectoryIterator, or any other
++dnl symbol defined only in spl_directory.c, so excluding it as one unit is
++dnl safe. See reviews/021-codex-review-compile-environment.md and
++dnl reviews/022-exclude-spl-directory.md.
++spl_sources="php_spl.c spl_array.c spl_dllist.c spl_exceptions.c spl_fixedarray.c spl_functions.c spl_heap.c spl_iterators.c spl_observer.c"
++if test "$ac_cv_header_dirent_h" = "yes"; then
++  spl_sources="$spl_sources spl_directory.c"
++fi
++
++PHP_NEW_EXTENSION([spl], [$spl_sources],
+   [no],,
+   [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1])
+ PHP_INSTALL_HEADERS([ext/spl], m4_normalize([
+--- a/ext/spl/php_spl.c	2026-09-08 14:52:03
++++ b/ext/spl/php_spl.c	2026-09-08 14:52:03
+@@ -25,7 +25,9 @@
+ #include "php_spl_arginfo.h"
+ #include "spl_functions.h"
+ #include "spl_array.h"
++#ifdef HAVE_DIRENT_H
+ #include "spl_directory.h"
++#endif
+ #include "spl_iterators.h"
+ #include "spl_exceptions.h"
+ #include "spl_observer.h"
+@@ -147,6 +149,20 @@
+ #define SPL_ADD_CLASS(class_name, z_list, sub, allow, ce_flags) \
+ 	spl_add_classes(spl_ce_ ## class_name, z_list, sub, allow, ce_flags)
+ 
++/* MicroPHP: the seven spl_directory.c classes (DirectoryIterator,
++ * FilesystemIterator, GlobIterator, RecursiveDirectoryIterator,
++ * SplFileInfo, SplFileObject, SplTempFileObject) are only compiled when
++ * HAVE_DIRENT_H is set (see config.m4). spl_classes() lists every SPL class
++ * by name below; route just those seven through this wrapper so the list
++ * only names classes that were actually registered. See
++ * reviews/022-exclude-spl-directory.md. */
++#ifdef HAVE_DIRENT_H
++#define SPL_ADD_DIR_CLASS(class_name, z_list, sub, allow, ce_flags) \
++	SPL_ADD_CLASS(class_name, z_list, sub, allow, ce_flags)
++#else
++#define SPL_ADD_DIR_CLASS(class_name, z_list, sub, allow, ce_flags)
++#endif
++
+ #define SPL_LIST_CLASSES(z_list, sub, allow, ce_flags) \
+ 	SPL_ADD_CLASS(AppendIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(ArrayIterator, z_list, sub, allow, ce_flags); \
+@@ -155,12 +171,12 @@
+ 	SPL_ADD_CLASS(BadMethodCallException, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(CachingIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(CallbackFilterIterator, z_list, sub, allow, ce_flags); \
+-	SPL_ADD_CLASS(DirectoryIterator, z_list, sub, allow, ce_flags); \
++	SPL_ADD_DIR_CLASS(DirectoryIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(DomainException, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(EmptyIterator, z_list, sub, allow, ce_flags); \
+-	SPL_ADD_CLASS(FilesystemIterator, z_list, sub, allow, ce_flags); \
++	SPL_ADD_DIR_CLASS(FilesystemIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(FilterIterator, z_list, sub, allow, ce_flags); \
+-	SPL_ADD_CLASS(GlobIterator, z_list, sub, allow, ce_flags); \
++	SPL_ADD_DIR_CLASS(GlobIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(InfiniteIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(InvalidArgumentException, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(IteratorIterator, z_list, sub, allow, ce_flags); \
+@@ -178,7 +194,7 @@
+ 	SPL_ADD_CLASS(RecursiveArrayIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(RecursiveCachingIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(RecursiveCallbackFilterIterator, z_list, sub, allow, ce_flags); \
+-	SPL_ADD_CLASS(RecursiveDirectoryIterator, z_list, sub, allow, ce_flags); \
++	SPL_ADD_DIR_CLASS(RecursiveDirectoryIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(RecursiveFilterIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(RecursiveIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(RecursiveIteratorIterator, z_list, sub, allow, ce_flags); \
+@@ -188,8 +204,8 @@
+ 	SPL_ADD_CLASS(RuntimeException, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(SeekableIterator, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(SplDoublyLinkedList, z_list, sub, allow, ce_flags); \
+-	SPL_ADD_CLASS(SplFileInfo, z_list, sub, allow, ce_flags); \
+-	SPL_ADD_CLASS(SplFileObject, z_list, sub, allow, ce_flags); \
++	SPL_ADD_DIR_CLASS(SplFileInfo, z_list, sub, allow, ce_flags); \
++	SPL_ADD_DIR_CLASS(SplFileObject, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(SplFixedArray, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(SplHeap, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(SplMinHeap, z_list, sub, allow, ce_flags); \
+@@ -200,7 +216,7 @@
+ 	SPL_ADD_CLASS(SplQueue, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(SplStack, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(SplSubject, z_list, sub, allow, ce_flags); \
+-	SPL_ADD_CLASS(SplTempFileObject, z_list, sub, allow, ce_flags); \
++	SPL_ADD_DIR_CLASS(SplTempFileObject, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(UnderflowException, z_list, sub, allow, ce_flags); \
+ 	SPL_ADD_CLASS(UnexpectedValueException, z_list, sub, allow, ce_flags); \
+ 
+@@ -726,7 +742,9 @@
+ 	PHP_MINIT(spl_exceptions)(INIT_FUNC_ARGS_PASSTHRU);
+ 	PHP_MINIT(spl_iterators)(INIT_FUNC_ARGS_PASSTHRU);
+ 	PHP_MINIT(spl_array)(INIT_FUNC_ARGS_PASSTHRU);
++#ifdef HAVE_DIRENT_H
+ 	PHP_MINIT(spl_directory)(INIT_FUNC_ARGS_PASSTHRU);
++#endif
+ 	PHP_MINIT(spl_dllist)(INIT_FUNC_ARGS_PASSTHRU);
+ 	PHP_MINIT(spl_heap)(INIT_FUNC_ARGS_PASSTHRU);
+ 	PHP_MINIT(spl_fixedarray)(INIT_FUNC_ARGS_PASSTHRU);

@@ -316,21 +316,55 @@
   `microphp_allocator_probe` was rebuilt and shows no regression (identical
   size and `_sbrk` resolution to Stage 18). No php-src file was touched. See
   `reviews/020-match-embed-compile-environment.md`.
-- Configure success is not compilation, linking, or execution success. 37
+- Stage 21: an independent review
+  (`reviews/021-codex-review-compile-environment.md`) accepted the Stage 20
+  compile-environment fix and directed the next stage: exclude
+  `ext/spl/spl_directory.c`'s seven filesystem classes (`SplFileInfo`,
+  `DirectoryIterator`, `FilesystemIterator`, `RecursiveDirectoryIterator`,
+  `GlobIterator`, `SplFileObject`, `SplTempFileObject`) when
+  `HAVE_DIRENT_H` is unavailable, based on initial inspection suggesting
+  they could be excluded as one unit without leaving unresolved references
+  elsewhere in `ext/spl`.
+- Stage 22 accepted a tenth patch,
+  `patches/010-exclude-spl-directory.patch`. Confirmed via grep that no
+  other SPL source references the seven excluded classes' entries or
+  `spl_filesystem_object` — safe to exclude as one unit. Found, only by
+  attempting the compile (not by grep, since the identifiers are built via
+  `spl_ce_ ## class_name` token-pasting), a *third* reference point beyond
+  the expected `#include`/`PHP_MINIT` call: `spl_classes()`'s
+  `SPL_LIST_CLASSES()` macro lists all seven by name too. `ext/spl/config.m4`
+  now builds the extension's source list in a shell variable, appending
+  `spl_directory.c` only when `$ac_cv_header_dirent_h = yes` (the same
+  cache variable the main `configure.ac` already sets, confirmed via the
+  generated configure script's line order to be available in time);
+  `ext/spl/php_spl.c` guards the include and `PHP_MINIT` call with
+  `#ifdef HAVE_DIRENT_H`, and a small `SPL_ADD_DIR_CLASS()` wrapper macro
+  makes the `spl_classes()` listing accurate for exactly those seven
+  entries. No `DT_DIR`/`DT_REG` fallback constants or fake `struct dirent`
+  were introduced. **`ext/spl/spl_directory.lo` is absent from the
+  generated Makefile; the other nine SPL objects remain.** Running the
+  official `scripts/build.sh php` now advances well past SPL — compiling
+  all of `ext/uri/uriparser` and more — before stopping at
+  `main/php_ini.c`'s `struct dirent` usage, the same, already-known,
+  out-of-scope cause from `reviews/006`. See
+  `reviews/022-exclude-spl-directory.md`.
+- Configure success is not compilation, linking, or execution success. 37+
   individual object files have been confirmed compiling in isolation across
-  all stages, plus a separate `microphp_allocator_probe` target that fully
-  compiles and links (PHP-independent), and `main_php.c.o` (PHP-dependent,
-  now warning-free). `scripts/build.sh php` reproducibly reaches
-  `ext/spl/spl_directory.c` as the first real blocker on the actual
-  firmware build path. 7 known, independent causes remain, none newly
-  discovered: `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`), the
-  `DIR`/`dirent` remnants (4 files, confirmed reachable in build order —
-  `spl_directory.c` first), and `main/streams/xp_socket.c`. The Pico SDK
-  CMake `microphp` target's full link (as opposed to compiling
-  `main_php.c.o` alone) remains unexercised, since it needs `libphp.a`,
-  which does not yet exist.
+  all stages (plus `ext/uri/uriparser`'s full source set, now newly reached
+  and compiling cleanly per Stage 22's real build attempt), a separate
+  `microphp_allocator_probe` target that fully compiles and links
+  (PHP-independent), and `main_php.c.o` (PHP-dependent, warning-free).
+  `scripts/build.sh php` reproducibly reaches `main/php_ini.c` as the
+  current first blocker on the actual firmware build path — `ext/spl/spl_directory.c`
+  is no longer reachable, having been excluded rather than fixed. 6 known,
+  independent causes remain, none newly discovered: `sys/mman.h`
+  (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`), the remaining `DIR`/`dirent`
+  occurrences (`main/php_ini.c`, `main/streams/glob_wrapper.c`,
+  `main/streams/userspace.c`), and `main/streams/xp_socket.c`. The Pico SDK
+  CMake `microphp` target's full link remains unexercised, since it needs
+  `libphp.a`, which does not yet exist.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 9 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 10 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -338,7 +372,8 @@
   `patches/006-disable-network-sweep.patch`,
   `patches/007-fix-int32-conflict.patch`,
   `patches/008-fix-syslog-constants.patch`,
-  `patches/009-exclude-opcache-no-shm.patch`. No optional PHP features are
+  `patches/009-exclude-opcache-no-shm.patch`,
+  `patches/010-exclude-spl-directory.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
