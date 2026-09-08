@@ -289,18 +289,46 @@
   and every other remaining compile cause were deliberately left untouched,
   per the review's scope limit. See
   `reviews/018-execution-status-and-heap-probe.md`.
+- Stage 19: an independent review
+  (`reviews/019-codex-review-execution-heap-evidence.md`) kept the Stage 18
+  commit and accepted its corrections, but found one remaining integration
+  defect: compiling `platform/pico/main_php.c` directly reported implicit
+  declarations for `memrchr()`/`mempcpy()`, reached through PHP/Zend
+  headers — because the Pico CMake `microphp` target didn't define
+  `_GNU_SOURCE`, which `build/php-src`'s own compiles always use. Framed as
+  a compile-*environment* mismatch (a genuine type-safety hazard, not a
+  pre-existing unrelated warning) to fix before touching
+  `ext/spl/spl_directory.c`.
+- Stage 20 fixed it. Compared `main_php.c`'s compile command against
+  `sapi/embed/php_embed.c`'s own real compile command and added exactly two
+  target-scoped definitions to `microphp` (not a blanket copy of every
+  flag): `_GNU_SOURCE` (resolves the implicit declarations directly) and
+  `ZEND_ENABLE_STATIC_TSRMLS_CACHE=1` (found, by inspecting `Zend/zend.h`
+  and `Zend/zend_API.h`, to key the `ZEND_TSRMG`/`ZEND_TSRMLS_CACHE*` macro
+  family — every object in `libphp.a` is compiled with it set, so leaving
+  it unset here would make this translation unit's header-inline macro
+  expansions disagree with the rest of the library). `-DNDEBUG` (also in
+  the reference line) was deliberately not added — it's already supplied by
+  CMake's `MinSizeRel` build type, and no concrete hazard tied to its
+  absence was found. **`main_php.c.o` now compiles with zero
+  implicit-declaration warnings**, confirmed via a verbose rebuild showing
+  both new definitions present and scoped only to `microphp`.
+  `microphp_allocator_probe` was rebuilt and shows no regression (identical
+  size and `_sbrk` resolution to Stage 18). No php-src file was touched. See
+  `reviews/020-match-embed-compile-environment.md`.
 - Configure success is not compilation, linking, or execution success. 37
   individual object files have been confirmed compiling in isolation across
-  all stages, plus a new, separate `microphp_allocator_probe` target that
-  fully compiles and links (PHP-independent). `scripts/build.sh php`
-  reproducibly reaches `ext/spl/spl_directory.c` as the first real blocker
-  on the actual firmware build path. 7 known, independent causes remain,
-  none newly discovered: `sys/mman.h` (`Zend/zend_alloc.c`,
-  `Zend/zend_fibers.c`), the `DIR`/`dirent` remnants (4 files, confirmed
-  reachable in build order — `spl_directory.c` first), and
-  `main/streams/xp_socket.c`. The Pico SDK CMake `microphp` target itself
-  (as opposed to the allocator probe) remains unexercised, since it needs
-  `libphp.a`, which does not yet exist.
+  all stages, plus a separate `microphp_allocator_probe` target that fully
+  compiles and links (PHP-independent), and `main_php.c.o` (PHP-dependent,
+  now warning-free). `scripts/build.sh php` reproducibly reaches
+  `ext/spl/spl_directory.c` as the first real blocker on the actual
+  firmware build path. 7 known, independent causes remain, none newly
+  discovered: `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`), the
+  `DIR`/`dirent` remnants (4 files, confirmed reachable in build order —
+  `spl_directory.c` first), and `main/streams/xp_socket.c`. The Pico SDK
+  CMake `microphp` target's full link (as opposed to compiling
+  `main_php.c.o` alone) remains unexercised, since it needs `libphp.a`,
+  which does not yet exist.
 - PHP compilation, linking, startup, and execution remain unverified.
 - 9 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,

@@ -32,6 +32,22 @@ target_include_directories(microphp PRIVATE
     "${MICROPHP_PHP_SRC_DIR}/Zend"
     "${MICROPHP_PHP_SRC_DIR}/TSRM"
 )
+# Match the two preprocessor definitions build/php-src's own compile of
+# sapi/embed/php_embed.c uses that actually change what its public headers
+# expose or expand to for this translation unit (not warning/optimization
+# flags -- see reviews/019-codex-review-execution-heap-evidence.md):
+# - _GNU_SOURCE: without it, newlib's <string.h> hides memrchr()/mempcpy(),
+#   which Zend/zend_operators.h's inline helpers call, causing implicit
+#   declarations (wrong assumed signature) rather than a link error.
+# - ZEND_ENABLE_STATIC_TSRMLS_CACHE=1: Zend/zend.h and Zend/zend_API.h key
+#   the ZEND_TSRMG/ZEND_TSRMLS_CACHE* macro family on this define. Every
+#   object in libphp.a is compiled with it set; leaving it unset here would
+#   make this translation unit's inline expansions of those macros disagree
+#   with the rest of the library.
+target_compile_definitions(microphp PRIVATE
+    _GNU_SOURCE
+    ZEND_ENABLE_STATIC_TSRMLS_CACHE=1
+)
 target_link_libraries(microphp pico_stdlib "${MICROPHP_PHP_LIB}" m)
 target_link_options(microphp PRIVATE "LINKER:-Map=microphp.map")
 pico_enable_stdio_usb(microphp 1)
