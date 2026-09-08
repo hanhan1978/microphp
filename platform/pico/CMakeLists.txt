@@ -37,3 +37,18 @@ target_link_options(microphp PRIVATE "LINKER:-Map=microphp.map")
 pico_enable_stdio_usb(microphp 1)
 pico_enable_stdio_uart(microphp 0)
 pico_add_extra_outputs(microphp)
+
+# Allocator link probe (reviews/017 correction 2 /
+# reviews/018-execution-status-and-heap-probe.md): a small, isolated target
+# with no PHP dependency, so it can build and link today. It answers only
+# which _sbrk implementation a heap-using program selects on this target at
+# build/link time -- no --specs=nosys.specs is used here (that flag is only
+# ever applied to build/php-src's own compile-time checks, never to a Pico
+# firmware link). This is compile/link evidence only, not proof that
+# allocation works: nothing here has been run on real hardware.
+add_executable(microphp_allocator_probe allocator_probe.c)
+target_link_libraries(microphp_allocator_probe pico_stdlib)
+target_link_options(microphp_allocator_probe PRIVATE "LINKER:-Map=microphp_allocator_probe.map")
+pico_enable_stdio_usb(microphp_allocator_probe 1)
+pico_enable_stdio_uart(microphp_allocator_probe 0)
+pico_add_extra_outputs(microphp_allocator_probe)

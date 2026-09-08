@@ -134,24 +134,41 @@ requirement.
 
 ## Internal-RAM heap strategy (decision, not yet implemented or verified)
 
+**Correction (reviews/017-codex-review-pico-integration-boundary.md):** the
+original text below overstated what Stage 0 actually proved. The Stage 0
+probe (`platform/pico/main.c`) only calls `puts()` and `sleep_ms()`; it
+never calls `malloc()`, `free()`, or `_sbrk()`, and its linked ELF contains
+none of those symbols because they were never needed. It did **not**
+validate a working heap path — that claim was wrong. Source inspection
+(confirmed during the reviews/017 review) shows Pico SDK 2.3.1 provides a
+weak newlib `_sbrk(int incr)` in
+`pico_clib_interface/newlib_interface.c`, starting at linker symbol `end`
+and checking growth against `__StackLimit`, with the standard linker script
+defining that heap region in internal RAM — this supports the design below,
+but as of this writing it was source evidence, not a completed MicroPHP
+link or runtime test. **`reviews/018-execution-status-and-heap-probe.md`
+now provides that link-time evidence** (a dedicated allocator probe,
+confirmed via the generated map file to link `_sbrk` from exactly that
+`newlib_interface.c.o`, with no `--specs=nosys.specs`) — but allocation
+success and usable headroom remain unverified on real hardware regardless,
+since nothing here has run on a board.
+
 `--specs=nosys.specs`'s `_sbrk` stub (used so far only to satisfy
 `build/php-src`'s own configure-time trivial-link checks and individual
 object compiles — see `reviews/001-php-configure.md`) must **not** be what
 backs the actual firmware's heap. Decision: do **not** pass
-`--specs=nosys.specs` at the final Pico executable link. The Stage 0 probe
-already links successfully via plain `pico_stdlib` with no `--specs`
-override, and Pico SDK's own `pico_runtime`/`pico_standard_link` components
-provide a working `_sbrk()` tied to the linker script's `end`/heap-limit
-symbols — the same mechanism any ordinary Pico SDK program's `malloc()`
-already relies on. Because object files only contain unresolved references
-to syscalls like `_sbrk`, whichever implementation is actually present at
-final link time is the one used — the `.o` files compiled with
-`--specs=nosys.specs` earlier do not lock in the nosys stub permanently.
+`--specs=nosys.specs` at the final Pico executable link. Because object
+files only contain unresolved references to syscalls like `_sbrk`,
+whichever implementation is actually present at final link time is the one
+used — the `.o` files compiled with `--specs=nosys.specs` earlier do not
+lock in the nosys stub permanently.
 
-This is a decision and a plan, not a verified fact: it has not been
-exercised, because the firmware link step was never reached in this stage.
-It must be confirmed empirically once the DIR/dirent causes blocking
-`libphp.a` are resolved and a real link is attempted — at that point, watch
+This is a decision and a plan. `reviews/018` confirms the *symbol selection*
+half of it at build/link time; it has not been exercised on `libphp.a`
+itself, because the full firmware link step was never reached in this
+stage or the next. It must be confirmed empirically for the actual
+`microphp` target once the DIR/dirent causes blocking `libphp.a` are
+resolved and a real link is attempted — at that point, watch
 specifically for `_sbrk`/`_write`/`_exit` symbol resolution and confirm
 which implementation (Pico SDK's or a leftover nosys reference) actually
 gets linked in.

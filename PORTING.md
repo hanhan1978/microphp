@@ -263,15 +263,44 @@
   this stage's scope limit. The Pico/CMake link step, `php_embed_init()`,
   script execution, and device execution were never reached. See
   `reviews/016-pico-embed-integration.md`.
+- Stage 17: an independent review
+  (`reviews/017-codex-review-pico-integration-boundary.md`) kept the Stage
+  16 commit but required two corrections before touching
+  `ext/spl/spl_directory.c`: (1) `platform/pico/main_php.c` treated any
+  outcome of `zend_eval_string()` — success, ordinary failure, or a Zend
+  bailout — as the same "finished" message, which could report failure as
+  success; (2) `reviews/016` overstated the heap strategy's verification
+  status, implying the Stage 0 probe had validated a working malloc/`_sbrk`
+  path when it never called `malloc()` at all.
+- Stage 18 made both corrections and added new, real link-time evidence.
+  `main_php.c` now captures `zend_eval_string()`'s actual return value,
+  detects a bailout via `zend_catch`, and prints three distinct outcomes;
+  `php_embed_shutdown()` still runs whenever initialization succeeded,
+  documented as matching every real PHP SAPI's own unconditional
+  post-`zend_catch` shutdown call. `reviews/016`'s heap section was
+  corrected in place. A new, PHP-independent `microphp_allocator_probe`
+  Pico SDK target (`platform/pico/allocator_probe.c`) was added: it calls
+  `malloc()`/`free()`, **compiles and links successfully today** with no
+  `--specs=nosys.specs`, and its generated linker map confirms `_sbrk`
+  resolves to Pico SDK's own `pico_clib_interface/newlib_interface.c.o` —
+  real link-time evidence for the heap strategy, not just source
+  inspection. Nothing was run on real hardware; allocation success and
+  usable headroom remain unverified on device. `ext/spl/spl_directory.c`
+  and every other remaining compile cause were deliberately left untouched,
+  per the review's scope limit. See
+  `reviews/018-execution-status-and-heap-probe.md`.
 - Configure success is not compilation, linking, or execution success. 37
   individual object files have been confirmed compiling in isolation across
-  all stages; `scripts/build.sh php` now exists and reproducibly reaches
-  `ext/spl/spl_directory.c` as the first real blocker on the actual firmware
-  build path. 7 known, independent causes remain, none newly discovered:
-  `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`), the `DIR`/`dirent`
-  remnants (4 files, now confirmed reachable in build order — `spl_directory.c`
-  first), and `main/streams/xp_socket.c`. The Pico SDK CMake `microphp`
-  target and the `_sbrk`/heap strategy remain unexercised and unverified.
+  all stages, plus a new, separate `microphp_allocator_probe` target that
+  fully compiles and links (PHP-independent). `scripts/build.sh php`
+  reproducibly reaches `ext/spl/spl_directory.c` as the first real blocker
+  on the actual firmware build path. 7 known, independent causes remain,
+  none newly discovered: `sys/mman.h` (`Zend/zend_alloc.c`,
+  `Zend/zend_fibers.c`), the `DIR`/`dirent` remnants (4 files, confirmed
+  reachable in build order — `spl_directory.c` first), and
+  `main/streams/xp_socket.c`. The Pico SDK CMake `microphp` target itself
+  (as opposed to the allocator probe) remains unexercised, since it needs
+  `libphp.a`, which does not yet exist.
 - PHP compilation, linking, startup, and execution remain unverified.
 - 9 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,

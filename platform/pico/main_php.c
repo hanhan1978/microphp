@@ -1,3 +1,4 @@
+#include <stdbool.h>
 #include <stdio.h>
 #include "pico/stdlib.h"
 #include "sapi/embed/php_embed.h"
@@ -24,11 +25,37 @@ int main(void)
 	} else {
 		printf("MicroPHP: PHP initialized; executing embedded script.\n");
 
+		/* MicroPHP: do not treat "the try block returned" as success. A
+		 * normal compile/runtime failure returns FAILURE from
+		 * zend_eval_string() without unwinding; a fatal error or exit()
+		 * calls zend_bailout(), which longjmps past the assignment entirely
+		 * and is only observable via zend_catch. Both must be reported
+		 * distinctly from success, per reviews/017's correction. */
+		zend_result eval_result = FAILURE;
+		bool bailed_out = false;
+
 		zend_first_try {
-			zend_eval_string(MICROPHP_SCRIPT, NULL, "MicroPHP main.php");
+			eval_result = zend_eval_string(MICROPHP_SCRIPT, NULL, "MicroPHP main.php");
+		} zend_catch {
+			bailed_out = true;
 		} zend_end_try();
 
-		printf("MicroPHP: script execution finished; shutting PHP down.\n");
+		if (bailed_out) {
+			printf("MicroPHP: script execution bailed out (fatal error or exit()).\n");
+		} else if (eval_result == SUCCESS) {
+			printf("MicroPHP: script executed successfully.\n");
+		} else {
+			printf("MicroPHP: script execution failed (compile or runtime error).\n");
+		}
+
+		/* Shutdown runs whenever PHP initialization succeeded, including
+		 * after a bailout: this matches every real PHP SAPI (CLI included),
+		 * which always calls php_request_shutdown()/php_module_shutdown()
+		 * after its zend_catch regardless of whether one fired -- shutdown
+		 * is what makes state consistent again, not something a bailout
+		 * makes unsafe to call. It is not retried and does not undo
+		 * whatever caused the bailout. */
+		printf("MicroPHP: shutting PHP down.\n");
 		php_embed_shutdown();
 	}
 
