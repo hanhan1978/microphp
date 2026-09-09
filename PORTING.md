@@ -783,6 +783,66 @@
   was added. PHP initialization, source execution, and device execution
   remain unverified — this stage's boundary is ELF/UF2 creation only. See
   `reviews/044-pico-posix-compat-layer.md`.
+- Stage 45: an independent review
+  (`reviews/045-codex-review-pico-compat-layer.md`) accepted the Stage 44
+  firmware-link milestone and directed moving to startup hardening and
+  real Pico 2 W runtime validation. **Real hardware was connected and
+  tested for the first time in this project's history.** The Stage 44
+  UF2 was flashed to a positively identified Pico 2 W (application USB
+  `2e8a:0009 Raspberry Pi Pico`, BOOTSEL `2e8a:000f`, serial
+  `74CBADE893B9FB1E`); the board accepted the firmware and enumerated USB
+  CDC successfully. Serial captured continuously across a power cycle
+  showed exactly one line — `MicroPHP: initializing PHP (embed SAPI)...`
+  — with nothing further (no init-success/failure, evaluation, shutdown,
+  or halted-loop line, and no reboot loop), localizing the first runtime
+  blocker inside `php_embed_init()` without yet distinguishing a hang,
+  silent fault, bailout, or allocator exhaustion. Directed: audit the
+  retained startup path for filesystem/environment assumptions,
+  explicitly disable php.ini discovery via the embed SAPI's supported
+  configuration field, expand the test script to a deterministic
+  multi-check program ending in a unique `MICROPHP_RUNTIME_OK` marker,
+  and add flushed phase markers at the narrowest practical startup
+  sub-stages.
+- Stage 46 audited the retained path from `main()` through
+  `php_embed_shutdown()` by reading `sapi/embed/php_embed.c` and
+  `main/main.c`'s `php_module_startup()` directly. Confirmed
+  `zend_signal_startup()` is a no-op macro on this target
+  (`ZEND_SIGNALS` is undefined) and identified `php_init_config()`
+  (`main/php_ini.c`) as the one step that would otherwise probe multiple
+  php.ini search paths via `stat()`/`fopen()` — each already failing
+  honestly via `platform/pico/posix_shims.c`, but unnecessary, misleading
+  work on a target that will never have a real ini file. Set
+  `php_embed_module.php_ini_ignore = 1` in `platform/pico/main_php.c`
+  before `php_embed_init()` (the supported configuration field,
+  confirmed read at three points in `php_ini.c`) rather than relying on
+  that failure path. Added `patches/019-embed-startup-phase-markers.patch`
+  (nineteenth patch, `php-src`): temporary, explicitly-labeled diagnostic
+  phase markers (flushed `printf`s) around every internal step of
+  `php_embed_init()`/`php_embed_shutdown()` and `php_module_startup()`
+  (signal startup, `sapi_startup()`, `sapi_activate()`, `zend_startup()`,
+  `php_init_config()`, `zend_startup_modules()`, `zend_post_startup()`,
+  RINIT, and each of RSHUTDOWN/MSHUTDOWN/SSHUTDOWN). Expanded the
+  embedded test script (arithmetic, string functions, arrays, a named
+  function call, a closure with a loop) to print one
+  `MICROPHP_CHECK_OK`/`MICROPHP_CHECK_FAILED` line per check and end with
+  exactly one of `MICROPHP_RUNTIME_OK` or `MICROPHP_RUNTIME_FAILED`.
+  Rebuilt from a clean pipeline: all nineteen patches apply, `libphp.a`
+  builds, the firmware links, all four outputs regenerate, zero
+  unresolved symbols remain, and FLASH/RAM headroom is essentially
+  unchanged (64.3%/20.0% used). **No new firmware was flashed this
+  stage**: the connected Pico 2 W is in application-USB mode running the
+  prior (uninstrumented) firmware, not BOOTSEL mode, and entering BOOTSEL
+  requires a physical button press this stage cannot perform remotely.
+  A bounded, read-only `sudo` serial capture of the currently-running
+  firmware observed zero bytes across 8 seconds, independently
+  corroborating reviews/045's own transcript (a working firmware reaching
+  its halted-loop fallback reprints every 5 seconds, so silence confirms
+  it is still parked at the same point). The exact manual action needed
+  to resume (BOOTSEL entry, UF2 copy, serial capture) and the host
+  permission gap (the operating account lacks `dialout` group
+  membership; `sudo` was used for the bounded capture instead, with no
+  group/permission change applied) are recorded for whoever performs the
+  next flash. See `reviews/046-pico-runtime-startup-audit.md`.
 - Configure success is not compilation, linking, or execution success,
   but **PHP now compiles, links as a library, AND links into a complete
   Pico firmware image** — the first time in this project's history that
@@ -808,9 +868,16 @@
   usage is 64.2% (1,500,980 bytes free); main-bank RAM usage is 20.0%
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
-  verified. PHP initialization, source execution, and device execution
-  remain unverified — no firmware has been flashed to real hardware yet.
-- 18 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  verified, and firmware has been flashed to and booted on a real Pico 2
+  W (Stage 45). PHP initialization is not yet verified: the one hardware
+  observation so far shows the board enters `php_embed_init()` and does
+  not print anything further, not yet distinguished between a hang,
+  silent fault, bailout, or allocator exhaustion (Stage 46 narrowed the
+  candidate internal steps and disabled php.ini discovery, but the
+  resulting instrumented firmware has not yet been flashed or observed).
+  Source execution and a validated device interaction model remain
+  unverified.
+- 19 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -827,8 +894,10 @@
   `patches/015-zend-alloc-system-allocator.patch`,
   `patches/016-disable-fibers.patch`,
   `patches/017-exclude-lexbor.patch`,
-  `patches/018-exclude-external-process.patch`. No optional PHP features
-  are promised yet.
+  `patches/018-exclude-external-process.patch`,
+  `patches/019-embed-startup-phase-markers.patch` (temporary runtime
+  diagnostic instrumentation, intended for removal once startup is
+  validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

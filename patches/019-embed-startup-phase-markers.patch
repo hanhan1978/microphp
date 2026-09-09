@@ -1,0 +1,127 @@
+Subject: Add temporary embed/MINIT startup phase markers for runtime validation
+
+reviews/045 accepted the Stage 44 Pico compatibility layer (the firmware
+links and produces .elf/.uf2/.bin/.hex with zero unresolved symbols) and
+directed moving to startup hardening and real Pico 2 W runtime
+validation. The user connected real hardware, flashed the Stage 44 UF2,
+and captured serial continuously across a power cycle: exactly one line
+appeared --
+
+    MicroPHP: initializing PHP (embed SAPI)...
+
+-- with no further output (no "PHP initialized", failure, evaluation, or
+shutdown line, and no reboot loop). This proves entry into main(), Pico
+stdio init, the two-second startup delay, and the print immediately
+before php_embed_init(), and localizes the first runtime blocker inside
+php_embed_init() itself, without yet distinguishing a hang, silent
+fault, bailout, or allocator exhaustion within that call.
+
+This patch adds temporary, clearly-labeled diagnostic phase markers
+(printf + explicit fflush(stdout) after each one, not relying solely on
+this target's line-buffered-tty stdio assumption) at the narrowest
+practical sub-stages of php_embed_init()/php_embed_shutdown()
+(sapi/embed/php_embed.c) and php_module_startup() (main/main.c), so the
+next captured serial transcript narrows the blocker to one of: signal
+setup, sapi_startup(), the Zend engine core (zend_startup()), ini config
+processing (php_init_config()), each extension's MINIT
+(zend_startup_modules()), zend_post_startup(), RINIT
+(php_request_startup()), or shutdown (RSHUTDOWN/MSHUTDOWN/SSHUTDOWN).
+
+These markers are intentionally temporary instrumentation for this
+runtime-validation stage, not a permanent feature -- each is commented
+as such and points at this patch's own review file so a future stage can
+find and remove them once startup is validated.
+
+No PHP feature, configuration default, or behavior is changed by this
+patch; every added line is either a print statement or an
+explicit fflush().
+
+--- a/sapi/embed/php_embed.c
++++ b/sapi/embed/php_embed.c
+@@ -179,0 +180,14 @@
++	/* MicroPHP: temporary runtime-validation phase markers (reviews/045's
++	 * captured serial transcript showed entry into php_embed_init() but
++	 * nothing past it -- these narrow which internal step never
++	 * completes). Plain printf(), relying on this target's newlib
++	 * treating USB CDC stdio as a tty (see
++	 * platform/pico/newlib_interface.c's _isatty()) for line-buffered
++	 * auto-flush on '\n', with an explicit fflush(stdout) after each one
++	 * regardless, so the last completed phase is visible even if this
++	 * assumption is wrong or the next step hangs or faults. Remove once
++	 * runtime startup is validated. See
++	 * reviews/045-codex-review-pico-compat-layer.md and
++	 * reviews/046-pico-runtime-startup-audit.md. */
++	printf("MicroPHP: embed_init: signal startup...\n");
++	fflush(stdout);
+@@ -180,0 +195,2 @@
++	printf("MicroPHP: embed_init: signal startup done.\n");
++	fflush(stdout);
+@@ -191,0 +208,2 @@
++	printf("MicroPHP: embed_init: sapi_startup...\n");
++	fflush(stdout);
+@@ -192,0 +211,2 @@
++	printf("MicroPHP: embed_init: sapi_startup done.\n");
++	fflush(stdout);
+@@ -225,0 +246,2 @@
++	printf("MicroPHP: embed_init: MINIT (php_module_startup)...\n");
++	fflush(stdout);
+@@ -226,0 +249,2 @@
++		printf("MicroPHP: embed_init: MINIT failed.\n");
++		fflush(stdout);
+@@ -228,0 +253,2 @@
++	printf("MicroPHP: embed_init: MINIT done.\n");
++	fflush(stdout);
+@@ -238,0 +265,2 @@
++	printf("MicroPHP: embed_init: RINIT (php_request_startup)...\n");
++	fflush(stdout);
+@@ -239,0 +268,2 @@
++		printf("MicroPHP: embed_init: RINIT failed.\n");
++		fflush(stdout);
+@@ -242,0 +273,2 @@
++	printf("MicroPHP: embed_init: RINIT done.\n");
++	fflush(stdout);
+@@ -253,0 +286,2 @@
++	printf("MicroPHP: embed_shutdown: RSHUTDOWN...\n");
++	fflush(stdout);
+@@ -254,0 +289,2 @@
++	printf("MicroPHP: embed_shutdown: RSHUTDOWN done.\n");
++	fflush(stdout);
+@@ -256,0 +293,2 @@
++	printf("MicroPHP: embed_shutdown: MSHUTDOWN...\n");
++	fflush(stdout);
+@@ -257,0 +296,2 @@
++	printf("MicroPHP: embed_shutdown: MSHUTDOWN done.\n");
++	fflush(stdout);
+@@ -259,0 +300,2 @@
++	printf("MicroPHP: embed_shutdown: SSHUTDOWN...\n");
++	fflush(stdout);
+@@ -260,0 +303,2 @@
++	printf("MicroPHP: embed_shutdown: SSHUTDOWN done.\n");
++	fflush(stdout);
+
+--- a/main/main.c
++++ b/main/main.c
+@@ -2208,0 +2209,8 @@
++	/* MicroPHP: temporary runtime-validation phase markers, narrowing
++	 * php_module_startup()'s internal steps beyond what
++	 * sapi/embed/php_embed.c's own before/after-MINIT markers can see.
++	 * Remove once runtime startup is validated. See
++	 * reviews/045-codex-review-pico-compat-layer.md and
++	 * reviews/046-pico-runtime-startup-audit.md. */
++	printf("MicroPHP: MINIT: sapi_activate done.\n");
++	fflush(stdout);
+@@ -2249,0 +2258,2 @@
++	printf("MicroPHP: MINIT: zend_startup (engine core) done.\n");
++	fflush(stdout);
+@@ -2288,0 +2299,2 @@
++	printf("MicroPHP: MINIT: php_init_config (ini) done.\n");
++	fflush(stdout);
+@@ -2353,0 +2366,2 @@
++	printf("MicroPHP: MINIT: zend_startup_modules (extension MINITs) done.\n");
++	fflush(stdout);
+@@ -2387,0 +2402,2 @@
++	printf("MicroPHP: MINIT: zend_finalize_system_id/module_initialized done.\n");
++	fflush(stdout);
+@@ -2391,0 +2408,2 @@
++	printf("MicroPHP: MINIT: zend_post_startup done.\n");
++	fflush(stdout);
