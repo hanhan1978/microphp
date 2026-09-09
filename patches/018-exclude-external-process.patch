@@ -1,0 +1,288 @@
+Subject: Exclude the external process/command-execution feature family
+
+reviews/041 accepted the Stage 40 lexbor/WHATWG exclusion (which fit the
+firmware image in FLASH/RAM for the first time) and directed removing
+the external process and command-execution feature family as an explicit
+MicroPHP build choice, ahead of designing any platform layer: a bare-metal
+Pico has no operating-system process model, shell, child process, pipes,
+or sendmail process, and these APIs should be absent rather than linked
+to pretend-success stubs.
+
+Investigation (per the review's explicit instruction to trace every
+build, registration, startup/shutdown, header, generated-arginfo, and
+cross-file reference) covered:
+
+- exec(), system(), passthru(), shell_exec(), and proc_nice() --
+  ext/standard/exec.c. This file is mixed: it also implements
+  escapeshellcmd()/escapeshellarg() (php_escape_shell_cmd()/
+  php_escape_shell_arg()), which only escape strings for later use and
+  never spawn anything, and PHP_MINIT_FUNCTION(exec), which computes a
+  shared `cmd_max_len` safety bound (via sysconf(_SC_ARG_MAX) with a
+  portable fallback) that both the process functions AND the two kept
+  escape functions read. Only the process-spawning functions (and their
+  two only-used-there static helpers, strip_trailing_whitespace() and
+  handle_line()) are guarded; MINIT and the two escape functions are left
+  untouched, since removing MINIT's sysconf() call would also affect the
+  retained escape functions' length checking -- out of this stage's scope
+  (the review's own item 5 asks the same question about dup/
+  getdtablesize; this is the same principle applied to sysconf/
+  cmd_max_len, recorded here rather than silently changed).
+- proc_open(), proc_close(), proc_get_status(), and proc_terminate() --
+  ext/standard/proc_open.c. This entire file's real content (everything
+  past its top-of-file includes/typedefs) is already wrapped upstream in
+  `#ifdef PHP_CAN_SUPPORT_PROC_OPEN`, a macro the file's own comment
+  invites other platforms to gate however they need
+  ("Other platforms may modify that configure check and add suitable
+  #ifdefs around the alternate code"). ext/standard/basic_functions.c's
+  MINIT call and every proc_*() arginfo/FE-table entry in the generated
+  ext/standard/basic_functions_arginfo.h are ALSO already guarded by the
+  same macro upstream. Making PHP_CAN_SUPPORT_PROC_OPEN itself
+  conditional on the new switch (rather than solely on the pre-existing
+  fork/CreateProcess AC_CHECK_FUNCS probe) disables the whole feature with
+  no changes to proc_open.c, basic_functions.c, or exec.h at all -- found
+  only by reading proc_open.c's own guard structure, not assumed from the
+  review's framing. This also fixes a latent bug: this target's configure
+  currently defines PHP_CAN_SUPPORT_PROC_OPEN unconditionally (a
+  false-positive "yes" from AC_CHECK_FUNCS'([fork ...]) trivial link-test
+  succeeding, even though the real firmware link's fork/execve/wait/
+  waitpid never resolve), which is exactly the "linked to pretend-success"
+  situation this stage removes.
+- popen() and pclose() -- ext/standard/file.c. Both are standalone
+  PHP_FUNCTIONs, guarded entirely.
+- mail() and php_mail() -- ext/standard/mail.c. mail()'s only
+  implementation on this platform family is php_mail(), which delivers by
+  spawning a sendmail child process via popen(); with no alternative (no
+  networking either), mail() could never succeed on this target, so it is
+  excluded entirely rather than kept as an always-false stub. php_mail()
+  itself remains available, since ext/standard's error_log() message
+  type 1 calls it directly (independent of the mail() PHP function): its
+  body still performs the existing mail.log audit and the EG(exception)
+  check, then, when disabled, returns false immediately afterward instead
+  of building headers/body for a send that can never happen -- the same
+  "no sendmail_path configured" honest-false outcome the file already
+  used for that case upstream, just reached unconditionally.
+- Process-pipe branches in the plain stream wrapper --
+  main/streams/plain_wrapper.c's php_stdiop_close(). is_process_pipe is
+  only ever set to 1 by _php_stream_fopen_from_pipe(), whose only callers
+  (exec.c's php_exec()/shell_exec(), file.c's popen()) are excluded above,
+  so this branch becomes unreachable, but the pclose() reference is a
+  static compile-time reference regardless of runtime reachability and
+  must be guarded explicitly; the branch always falls to the existing
+  fclose() path when disabled. _php_stream_fopen_from_pipe() itself needed
+  no guard -- it calls no process-only function internally, so with no
+  remaining caller it is simply unreferenced and left for --gc-sections to
+  discard, matching this project's practice of not guarding code that
+  --gc-sections already removes for free.
+
+Chosen change: one default-enabled configure switch,
+--disable-external-process (ext/standard/config.m4, PHP_ARG_ENABLE
+following this tree's PHP_LEXBOR/PHP_FIBERS convention), defining
+PHP_EXTERNAL_PROCESS_SUPPORT only when enabled -- every call site uses
+#ifdef/#ifndef, not a value check, matching this tree's HAVE_LEXBOR/
+ZEND_FIBER_SUPPORT convention. scripts/build.sh passes
+--disable-external-process. ext/standard/basic_functions_arginfo.h is
+hand-edited (not regenerated by build/gen_stub.php -- this
+cross-compilation environment has no host PHP binary to run that
+generator), guarding the exec/system/passthru/shell_exec/pclose/popen/
+mail arginfo declarations and FE-table entries, and combining proc_nice's
+existing `#if defined(HAVE_NICE)` guard with the new switch.
+
+No process syscall stub was added anywhere. Every removed PHP function is
+fully unregistered (no false-returning stub left registered). PCRE, JSON,
+hash, random, Reflection, SPL, date, the URI RFC3986/generic-parsing
+plumbing, and ordinary string/array/file-neutral standard functions
+(including escapeshellcmd()/escapeshellarg()) are untouched.
+
+--- a/ext/standard/config.m4
++++ b/ext/standard/config.m4
+@@ -273,0 +274,20 @@
++
++dnl MicroPHP: a bare-metal target has no operating-system process model --
++dnl no shell, no child process, no pipes, and (per reviews/041) the
++dnl external process/command-execution feature family (exec/system/
++dnl passthru/shell_exec/proc_nice, proc_open and friends, popen/pclose, and
++dnl mail()'s sendmail invocation) should be absent rather than linked to
++dnl pretend-success stubs. This default-enabled switch controls all of it;
++dnl ordinary (non-MicroPHP) builds are unaffected. See
++dnl reviews/041-codex-review-lexbor-exclusion.md and
++dnl reviews/042-exclude-external-process.md.
++PHP_ARG_ENABLE([external-process],
++  [whether to enable external process/command-execution support],
++  [AS_HELP_STRING([--disable-external-process],
++    [Disable exec(), system(), passthru(), shell_exec(), proc_nice(),
++     proc_open()/proc_close()/proc_get_status()/proc_terminate(),
++     popen()/pclose(), and mail()'s sendmail invocation. Platforms with no
++     process model (fork/exec/wait) or shell should use this instead of
++     relying on failed process spawns at runtime.])],
++  [yes],
++  [no])
+@@ -274,0 +295,10 @@
++dnl MicroPHP: defined (to 1) only when enabled -- every call site uses
++dnl #ifdef/#ifndef PHP_EXTERNAL_PROCESS_SUPPORT, not a value check, matching
++dnl this tree's HAVE_LEXBOR/ZEND_FIBER_SUPPORT convention.
++AS_VAR_IF([PHP_EXTERNAL_PROCESS], [no], [], [
++  AC_DEFINE([PHP_EXTERNAL_PROCESS_SUPPORT], [1],
++    [Define to 1 to enable exec/system/passthru/shell_exec/proc_nice,
++     proc_open and friends, popen/pclose, and mail()'s sendmail
++     invocation.])
++])
++
+@@ -279,3 +309,5 @@
+-AC_CHECK_FUNCS([fork CreateProcess],
+-  [php_can_support_proc_open=yes; break;],
+-  [php_can_support_proc_open=no])
++AS_VAR_IF([PHP_EXTERNAL_PROCESS], [no],
++  [php_can_support_proc_open=no],
++  [AC_CHECK_FUNCS([fork CreateProcess],
++    [php_can_support_proc_open=yes; break;],
++    [php_can_support_proc_open=no])])
+
+--- a/ext/standard/exec.c
++++ b/ext/standard/exec.c
+@@ -81,0 +82,9 @@
++/* MicroPHP: exec()/system()/passthru() and their php_exec()/php_exec_ex()
++ * implementation spawn a child process via popen() -- absent on a
++ * bare-metal target with no OS process model. php_escape_shell_cmd()/
++ * php_escape_shell_arg() (and the escapeshellcmd()/escapeshellarg() PHP
++ * functions using them, further below) do not spawn anything and remain
++ * available unconditionally. See
++ * reviews/041-codex-review-lexbor-exclusion.md and
++ * reviews/042-exclude-external-process.md. */
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -260,0 +270 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -496,0 +507 @@
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -532,0 +544 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -534 +546 @@
+-#ifdef HAVE_NICE
++#if defined(HAVE_NICE) && defined(PHP_EXTERNAL_PROCESS_SUPPORT)
+
+--- a/ext/standard/mail.c
++++ b/ext/standard/mail.c
+@@ -271,0 +272,11 @@
++/* MicroPHP: mail()'s only implementation on this target's platform family
++ * is php_mail() below, which delivers by spawning a sendmail child process
++ * via popen() -- absent on a bare-metal target with no OS process model,
++ * and with no alternative (no networking either) mail() could never
++ * succeed here, so it is excluded entirely rather than registered as an
++ * always-false stub. php_mail() itself remains available (guarded
++ * separately, further below) since ext/standard's error_log() message
++ * type 1 calls it directly, independent of the mail() PHP function. See
++ * reviews/041-codex-review-lexbor-exclusion.md and
++ * reviews/042-exclude-external-process.md. */
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -373,0 +385 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -405,0 +418,4 @@
++/* MicroPHP: this helper's only caller is inside php_mail()'s
++ * sendmail-invoking tail, guarded off below. See
++ * reviews/042-exclude-external-process.md. */
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -440,0 +457 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -446,3 +462,0 @@
+-	FILE *sendmail;
+-	char *sendmail_path = INI_STR("sendmail_path");
+-	char *sendmail_cmd = NULL;
+@@ -452,3 +465,0 @@
+-#if PHP_SIGCHILD
+-	void (*sig_handler)(int) = NULL;
+-#endif
+@@ -496,0 +508,16 @@
++
++#ifndef PHP_EXTERNAL_PROCESS_SUPPORT
++	/* MicroPHP: no OS process model to spawn sendmail through -- mail
++	 * delivery can never succeed on this target (no networking either),
++	 * so bail out here, right after the mail.log audit above, rather than
++	 * building headers/body for a send that can never happen. See
++	 * reviews/041-codex-review-lexbor-exclusion.md and
++	 * reviews/042-exclude-external-process.md. */
++	MAIL_RET(false);
++#else
++	FILE *sendmail;
++	char *sendmail_path = INI_STR("sendmail_path");
++	char *sendmail_cmd = NULL;
++#if PHP_SIGCHILD
++	void (*sig_handler)(int) = NULL;
++#endif
+@@ -704,0 +732 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+
+--- a/ext/standard/file.c
++++ b/ext/standard/file.c
+@@ -774,0 +775,5 @@
++/* MicroPHP: popen()/pclose() spawn a child process -- absent on a
++ * bare-metal target with no OS process model. See
++ * reviews/041-codex-review-lexbor-exclusion.md and
++ * reviews/042-exclude-external-process.md. */
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -844,0 +850 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+
+--- a/ext/standard/basic_functions_arginfo.h
++++ b/ext/standard/basic_functions_arginfo.h
+@@ -1140,0 +1141,8 @@
++/* MicroPHP: hand-edited, not regenerated by build/gen_stub.php -- this
++ * cross-compilation environment has no host PHP binary to run that
++ * generator. Guards exec/system/passthru/shell_exec/pclose/popen/mail
++ * arginfo and FE entries to match ext/standard/exec.c, mail.c, and
++ * file.c's matching #ifdef PHP_EXTERNAL_PROCESS_SUPPORT. See
++ * reviews/041-codex-review-lexbor-exclusion.md and
++ * reviews/042-exclude-external-process.md. */
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -1155,0 +1164 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -1164,0 +1174 @@
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -1167,0 +1178 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -1169 +1180 @@
+-#if defined(HAVE_NICE)
++#if defined(HAVE_NICE) && defined(PHP_EXTERNAL_PROCESS_SUPPORT)
+@@ -1185,0 +1197 @@
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -1193,0 +1206 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -1590,0 +1604 @@
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -1597,0 +1612 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -3202,0 +3218 @@
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -3205,0 +3222 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -3207,0 +3225 @@
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -3209 +3227,2 @@
+-#if defined(HAVE_NICE)
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
++#if defined(HAVE_NICE) && defined(PHP_EXTERNAL_PROCESS_SUPPORT)
+@@ -3213,0 +3233 @@
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -3215,0 +3236 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+@@ -3319,0 +3341 @@
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -3320,0 +3343 @@
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
+
+--- a/main/streams/plain_wrapper.c
++++ b/main/streams/plain_wrapper.c
+@@ -532,0 +533,10 @@
++			/* MicroPHP: is_process_pipe is only ever set to 1 by
++			 * _php_stream_fopen_from_pipe(), whose only callers
++			 * (ext/standard's exec()/shell_exec()/popen()) are excluded
++			 * when external process support is disabled -- so this
++			 * branch is unreachable then, but the pclose() reference must
++			 * still be compiled out, since a bare-metal target has no OS
++			 * process model. See
++			 * reviews/041-codex-review-lexbor-exclusion.md and
++			 * reviews/042-exclude-external-process.md. */
++#ifdef PHP_EXTERNAL_PROCESS_SUPPORT
+@@ -542 +552,3 @@
+-			} else {
++			} else
++#endif /* PHP_EXTERNAL_PROCESS_SUPPORT */
++			{

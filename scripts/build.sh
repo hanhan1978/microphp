@@ -61,7 +61,15 @@ case "$stage" in
         # firmware link, not by inspection. See
         # reviews/039-codex-review-link-reachability.md and
         # reviews/040-exclude-uri-lexbor.md.
-        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg --without-pcre-jit --disable-fibers --disable-lexbor) 2>&1 | tee logs/php-configure.log
+        # A bare-metal Pico has no operating-system process model, shell,
+        # child process, pipes, or sendmail process; exec/system/passthru/
+        # shell_exec/proc_nice, proc_open and friends, popen/pclose, and
+        # mail()'s sendmail invocation are excluded via the default-enabled
+        # --disable-external-process switch rather than linked to
+        # pretend-success stubs. See
+        # reviews/041-codex-review-lexbor-exclusion.md and
+        # reviews/042-exclude-external-process.md.
+        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg --without-pcre-jit --disable-fibers --disable-lexbor --disable-external-process) 2>&1 | tee logs/php-configure.log
         ;;
     php)
         if [[ ! -x platform/pico/build-php.sh ]]; then

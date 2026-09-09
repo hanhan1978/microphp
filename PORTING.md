@@ -679,36 +679,89 @@
   still fails on the already-known POSIX symbols (expected); no ELF/UF2
   was produced; the linker map was preserved. See
   `reviews/040-exclude-uri-lexbor.md`.
+- Stage 41: an independent review
+  (`reviews/041-codex-review-lexbor-exclusion.md`) accepted the Stage 40
+  lexbor/WHATWG exclusion milestone and directed the next stage: remove
+  the external process and command-execution feature family
+  (exec/system/passthru/shell_exec/proc_nice, proc_open and friends,
+  popen/pclose, and mail()'s sendmail invocation) as an explicit
+  MicroPHP build choice, ahead of designing any platform layer — a
+  bare-metal Pico has no operating-system process model, shell, child
+  process, pipes, or sendmail process, and these APIs should be absent
+  rather than linked to pretend-success stubs.
+- Stage 42 accepted an eighteenth patch,
+  `patches/018-exclude-external-process.patch` (six files: `ext/standard/
+  config.m4`, `exec.c`, `mail.c`, `file.c`, `basic_functions_arginfo.h`,
+  and `main/streams/plain_wrapper.c`), and updated `scripts/build.sh` to
+  pass `--disable-external-process`. Key finding:
+  `ext/standard/proc_open.c`'s entire content is already wrapped upstream
+  in `#ifdef PHP_CAN_SUPPORT_PROC_OPEN` (with its own comment inviting
+  exactly this kind of platform-specific gating), and
+  `basic_functions.c`'s MINIT call and every `proc_*()` arginfo/FE entry
+  are already guarded by the same macro — making
+  `PHP_CAN_SUPPORT_PROC_OPEN` itself conditional on the new switch
+  disabled the whole proc_open family with **no changes needed to
+  proc_open.c, basic_functions.c, or exec.h at all**, and fixed a latent
+  bug where this target's configure defined that macro unconditionally
+  from a false-positive `fork`-link probe. `exec.c`'s
+  `PHP_MINIT_FUNCTION(exec)` (`cmd_max_len`, computed via
+  `sysconf(_SC_ARG_MAX)`) was deliberately left untouched, since
+  `escapeshellcmd()`/`escapeshellarg()` (kept, non-process functions)
+  read the same `cmd_max_len` value — removing it would have silently
+  changed retained behavior outside this stage's scope. `mail()` was
+  excluded entirely (no working implementation is possible on this
+  target regardless of the switch), while `php_mail()` itself stays,
+  since `error_log()`'s mail destination calls it directly; its body now
+  returns false immediately after the existing `mail.log` audit instead
+  of ever reaching `popen()`. **Result: `libphp.a` shrank from 6,585,700
+  to 6,561,280 bytes; the firmware image continues to fit within FLASH
+  and RAM (no overflow diagnostic at all, confirmed by an explicit
+  search of the full build log).** The unique unresolved-symbol list
+  fell from 41 to 30 — the 11 symbols removed
+  (`_execve`/`_fork`/`_wait`/`waitpid`/`pipe`/`dup2`/`execl`/`execle`/
+  `execvp`/`popen`/`pclose`) are exactly the process-spawning primitives
+  this stage targeted, confirmed a strict subset with nothing new
+  appearing. Every one of the 30 remaining symbols was traced to its
+  calling object/function; `dup`/`getdtablesize` were confirmed to come
+  from `ext/standard/php_fopen_wrapper.c`'s `php://fd` wrapper (a
+  retained, non-process feature), not the process family, per the
+  review's own instruction to verify rather than assume. No process
+  syscall stub was added; no PHP function was left registered as an
+  always-false stub. Firmware link still fails (expected, smaller set);
+  no ELF/UF2 was produced; the linker map was preserved. See
+  `reviews/042-exclude-external-process.md`.
 - Configure success is not compilation, linking, or execution success, but
   **the PHP library now compiles and links as a complete static archive**
-  (`build/php-src/.libs/libphp.a`, now 6,585,700 bytes after Stage 40's
-  lexbor exclusion) — the first time in this project (Stage 36). 65+
-  individual object files (all of Zend including the full VM interpreter,
-  `ext/standard`, `ext/reflection`, `ext/spl`'s remaining classes,
-  `ext/date`, `ext/pcre`, `ext/uri` (RFC3986 and legacy parsers only;
-  `ext/uri/uriparser`), `ext/hash`, `ext/json`, `ext/random`, TSRM, and
-  `sapi/embed`) now link into one archive — `ext/lexbor` and
-  `ext/uri`'s WHATWG parser are excluded as of Stage 40 — plus a separate
-  `microphp_allocator_probe` target that fully compiles and links
-  (PHP-independent). `scripts/build.sh php` reproducibly reaches the Pico
-  firmware link step (CMake/ninja building `platform/pico/main_php.c` +
-  `libphp.a` + the Pico SDK) as the current first blocker — every
-  previously-tracked compile-time cause (`ext/spl/spl_directory.c`,
-  `main/php_ini.c`'s scan-directory block, `main/streams/glob_wrapper.c`,
-  `main/streams/userspace.c`'s directory callbacks,
-  `main/streams/xp_socket.c`, `Zend/zend_alloc.c`'s mmap dependency, and
-  `Zend/zend_fibers.c`) has been excluded or fixed, and the firmware
-  image's flash/RAM size overflow (the other of the 2 previously-known
-  causes) is now fully resolved by Stage 40. **1 known cause remains**:
-  41 undefined POSIX process/filesystem/user-info symbols at the firmware
-  link step (confirmed genuinely reachable, not a `--gc-sections` gap —
-  see Stage 38 and Stage 40 above for the full list and the
-  largest-retained-object evidence that led to this stage's feature
+  (`build/php-src/.libs/libphp.a`, now 6,561,280 bytes after Stage 42's
+  process-family exclusion) — the first time in this project (Stage 36).
+  65+ individual object files (all of Zend including the full VM
+  interpreter, `ext/standard`, `ext/reflection`, `ext/spl`'s remaining
+  classes, `ext/date`, `ext/pcre`, `ext/uri` (RFC3986 and legacy parsers
+  only; `ext/uri/uriparser`), `ext/hash`, `ext/json`, `ext/random`, TSRM,
+  and `sapi/embed`) now link into one archive — `ext/lexbor` and
+  `ext/uri`'s WHATWG parser (Stage 40), and `exec`/`system`/`passthru`/
+  `shell_exec`/`proc_open`-family/`popen`/`pclose`/`mail` (Stage 42) are
+  excluded — plus a separate `microphp_allocator_probe` target that fully
+  compiles and links (PHP-independent). `scripts/build.sh php`
+  reproducibly reaches the Pico firmware link step (CMake/ninja building
+  `platform/pico/main_php.c` + `libphp.a` + the Pico SDK) as the current
+  first blocker — every previously-tracked compile-time cause
+  (`ext/spl/spl_directory.c`, `main/php_ini.c`'s scan-directory block,
+  `main/streams/glob_wrapper.c`, `main/streams/userspace.c`'s directory
+  callbacks, `main/streams/xp_socket.c`, `Zend/zend_alloc.c`'s mmap
+  dependency, and `Zend/zend_fibers.c`) has been excluded or fixed, and
+  the firmware image's flash/RAM size overflow (the other of the 2
+  previously-known causes) has been fully resolved since Stage 40. **1
+  known cause remains**: 30 undefined POSIX filesystem/user-info/misc
+  symbols at the firmware link step (down from 41 before Stage 42 —
+  confirmed genuinely reachable, not a `--gc-sections` gap; every symbol
+  traced to its calling object/function — see Stage 38, 40, and 42 above
+  for the full lists and the evidence that led to each stage's feature
   trimming).
 - PHP compilation and linking (as a library) are now verified. Firmware
   linking, PHP initialization, source execution, and device execution
   remain unverified.
-- 17 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 18 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -724,8 +777,9 @@
   `patches/014-exclude-xp-socket.patch`,
   `patches/015-zend-alloc-system-allocator.patch`,
   `patches/016-disable-fibers.patch`,
-  `patches/017-exclude-lexbor.patch`. No optional PHP features are
-  promised yet.
+  `patches/017-exclude-lexbor.patch`,
+  `patches/018-exclude-external-process.patch`. No optional PHP features
+  are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

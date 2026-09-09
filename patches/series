@@ -16,3 +16,4 @@
 015-zend-alloc-system-allocator.patch
 016-disable-fibers.patch
 017-exclude-lexbor.patch
+018-exclude-external-process.patch
