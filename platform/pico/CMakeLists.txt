@@ -48,8 +48,14 @@ target_compile_definitions(microphp PRIVATE
     _GNU_SOURCE
     ZEND_ENABLE_STATIC_TSRMLS_CACHE=1
 )
+# --gc-sections discards unreachable code/data sections at link time; it is
+# effective here only because build/php-src's own CFLAGS (scripts/build.sh)
+# now add -ffunction-sections -fdata-sections, splitting libphp.a's objects
+# finely enough for the linker to drop what main_php.c never reaches. See
+# reviews/037-codex-review-fiber-exclusion.md and
+# reviews/038-link-reachability-baseline.md.
 target_link_libraries(microphp pico_stdlib "${MICROPHP_PHP_LIB}" m)
-target_link_options(microphp PRIVATE "LINKER:-Map=microphp.map")
+target_link_options(microphp PRIVATE "LINKER:-Map=microphp.map" "LINKER:--gc-sections")
 pico_enable_stdio_usb(microphp 1)
 pico_enable_stdio_uart(microphp 0)
 pico_add_extra_outputs(microphp)

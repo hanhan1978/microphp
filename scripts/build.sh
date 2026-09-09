@@ -24,7 +24,16 @@ case "$stage" in
         # syscalls on bare metal, so --specs=nosys.specs supplies the _exit/_sbrk stubs;
         # it must appear only once or gcc errors on a duplicate spec rename.
         isa_flags='-mcpu=cortex-m33 -mthumb -march=armv8-m.main+fp+dsp -mcmse -mfloat-abi=softfp'
-        export CFLAGS="$isa_flags"
+        # -Os -ffunction-sections -fdata-sections: compile PHP for size and
+        # split every function/data object into its own linker section, so
+        # the firmware link's -Wl,--gc-sections (platform/pico/CMakeLists.txt)
+        # can actually discard unreachable PHP code and data at
+        # per-symbol granularity instead of pulling in whole .o files for one
+        # needed symbol. Without this, libphp.a was built entirely at -O0
+        # with no section splitting -- see
+        # reviews/037-codex-review-fiber-exclusion.md and
+        # reviews/038-link-reachability-baseline.md.
+        export CFLAGS="$isa_flags -Os -ffunction-sections -fdata-sections"
         export LDFLAGS="$isa_flags --specs=nosys.specs"
         # No standalone SAPI binary will ever run on Pico; embed a static
         # libphp.a into platform/pico's own C main() instead. See

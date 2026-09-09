@@ -601,9 +601,46 @@
   as a possible next `sys/mman.h` boundary — is confirmed to already
   compile and link cleanly, not a blocker. See
   `reviews/036-disable-fibers.md`.
+- Stage 37: an independent review
+  (`reviews/037-codex-review-fiber-exclusion.md`) accepted the Stage 36
+  Fiber exclusion milestone and directed the next stage: before adding
+  POSIX shims or removing more PHP functionality, establish a link
+  reachability and size baseline. Diagnosis: `libphp.a` had been compiled
+  with no per-function/per-data sections (and, it turned out, no `-O`
+  level at all), so the firmware link's `--gc-sections` (already active
+  by Pico SDK default) had nothing fine-grained to discard. Directed
+  adding `-Os -ffunction-sections -fdata-sections` to PHP's own compile
+  flags and an explicit `-Wl,--gc-sections` on the firmware target,
+  build-configuration and measurement only — no shims, no feature
+  removal, no LTO yet.
+- Stage 38 made two direct edits to this repository (no `php-src` patch
+  needed): `scripts/build.sh`'s `prepare-php` CFLAGS gained `-Os
+  -ffunction-sections -fdata-sections`; `platform/pico/CMakeLists.txt`'s
+  `microphp` target gained an explicit `"LINKER:--gc-sections"` link
+  option (matching the file's own existing `"LINKER:..."` form). Confirmed
+  before changing anything that PHP's build had genuinely been compiling
+  at implicit `-O0` this whole time (no `-O` flag anywhere in the
+  generated `Makefile`'s `CFLAGS_CLEAN`), and that `--gc-sections` was
+  already present in the link command via the Pico SDK's own default,
+  just ineffective without section splitting. **Result: `libphp.a` shrank
+  from 12,258,432 to 9,699,540 bytes; the firmware link's `FLASH` overflow
+  dropped from 4,590,168 to 209,984 bytes (−95.4%) and `RAM` overflow from
+  360,072 to 305,604 bytes (−15.1%).** The unique unresolved-symbol list
+  dropped from 41 to 40 (`creat` disappeared; nothing new appeared).
+  Confirmed `main_php.c` → `php_embed_init()` → `zend_eval_string()`
+  remains reachable and linked. Parsed the preserved linker map to find
+  the largest still-retained objects: `ext/lexbor`'s Unicode/encoding
+  tables (~1.64 MB across its three largest objects) and `ext/date`'s
+  timezone/date-parsing machinery (~540 KB) are now the largest
+  concentrations of retained code — evidence for, not a decision on, the
+  next feature-trimming stage. No PHP feature was disabled and no POSIX
+  shim was added. Firmware link still fails (expected); no ELF/UF2 was
+  produced; the linker map was preserved. See
+  `reviews/038-link-reachability-baseline.md`.
 - Configure success is not compilation, linking, or execution success, but
   **the PHP library now compiles and links as a complete static archive**
-  (`build/php-src/.libs/libphp.a`) — the first time in this project. 65+
+  (`build/php-src/.libs/libphp.a`, now 9,699,540 bytes after Stage 38's
+  `-Os` build) — the first time in this project (Stage 36). 65+
   individual object files (all of Zend including the full VM interpreter,
   `ext/standard`, `ext/reflection`, `ext/spl`'s remaining classes,
   `ext/date`, `ext/pcre`, `ext/uri/uriparser`, `ext/hash`, `ext/json`,
@@ -617,10 +654,14 @@
   `main/streams/glob_wrapper.c`, `main/streams/userspace.c`'s directory
   callbacks, `main/streams/xp_socket.c`, `Zend/zend_alloc.c`'s mmap
   dependency, and `Zend/zend_fibers.c`) has been excluded or fixed. **2
-  known, independent causes remain, both newly discovered only because
-  the library now links**: the firmware image's flash/RAM size overflow,
-  and ~40 undefined POSIX process/filesystem/user-info symbols at the
-  firmware link step (see Stage 36 above for the full list).
+  known, independent causes remain**, both substantially reduced by
+  Stage 38's section-splitting and dead-code elimination but not yet
+  resolved: the firmware image's flash/RAM size overflow (now 209,984 /
+  305,604 bytes, down from 4,590,168 / 360,072), and 40 undefined POSIX
+  process/filesystem/user-info symbols at the firmware link step
+  (confirmed genuinely reachable, not a `--gc-sections` gap — see
+  Stage 38 above for the full list and the largest-retained-object
+  evidence for future feature-trimming decisions).
 - PHP compilation and linking (as a library) are now verified. Firmware
   linking, PHP initialization, source execution, and device execution
   remain unverified.
