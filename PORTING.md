@@ -637,35 +637,78 @@
   shim was added. Firmware link still fails (expected); no ELF/UF2 was
   produced; the linker map was preserved. See
   `reviews/038-link-reachability-baseline.md`.
+- Stage 39: an independent review
+  (`reviews/039-codex-review-link-reachability.md`) accepted the Stage 38
+  link-reachability baseline and, from its own linker-map analysis
+  (finding `ext/lexbor`'s writable multi-byte-encoding tables were the
+  dominant contributor to both the flash image and the `.data`/RAM
+  overflow), directed the next stage: an explicit MicroPHP URI/Lexbor
+  feature exclusion via default-enabled configure controls, treating
+  `ext/uri` and `ext/lexbor` as one dependency unit.
+- Stage 40 accepted a seventeenth patch, `patches/017-exclude-lexbor.patch`
+  (`ext/lexbor/config.m4`, `ext/uri/config.m4`,
+  `ext/uri/uri_parser_whatwg.h`, `ext/uri/php_uri.c`,
+  `ext/uri/php_uri_arginfo.h`), and updated `scripts/build.sh` to pass
+  `--disable-lexbor`. An initial attempt following the review's literal
+  suggestion (disabling `ext/uri` as a whole, with `ext/lexbor` following)
+  broke the link: `main/streams/streams.c` and
+  `ext/standard/ftp_fopen_wrapper.c`/`http_fopen_wrapper.c` call
+  `ext/uri`'s internal `php_uri_get_parser()`/`php_uri_parse_to_struct()`/
+  `php_uri_struct_free()` API unconditionally (PHP 8.5's generic URI
+  parsing plumbing, used by core stream wrappers regardless of the public
+  `Uri\*` classes) — found only by attempting the real link, not by
+  inspection. Corrected design: `ext/lexbor`'s own `--disable-lexbor`
+  (default-enabled) is the primary, independently-toggled switch;
+  `ext/uri` stays enabled unconditionally and excludes only
+  `uri_parser_whatwg.c` and the four `Uri\WhatWg\*`
+  classes/exceptions/enums that need lexbor, guarding the
+  `ZEND_MOD_REQUIRED("lexbor")` runtime dependency check along with them.
+  **Result: `libphp.a` shrank from 9,699,540 to 6,585,700 bytes (−32.1%);
+  the firmware link's FLASH and RAM overflow are both eliminated
+  entirely — the image now fits within Pico 2 W's FLASH and RAM for the
+  first time in this project.** The unique unresolved-symbol list is
+  unchanged (41 symbols, byte-identical to the list after Stage 38) —
+  confirming lexbor/whatwg had no POSIX dependency of their own, only
+  code/data size. (Correction: Stage 38's review and this file's own
+  Stage 38 bullet above recorded the pre/post-Stage-38 unresolved-symbol
+  count as "41 to 40"; re-counting the actual saved build logs shows the
+  true values are 42 to 41 — a prose transcription error in that review's
+  text, not a discrepancy in the underlying data. The 41-symbol figure
+  used here and going forward is the corrected, log-verified count.) No
+  POSIX shim was added and no other extension was touched. Firmware link
+  still fails on the already-known POSIX symbols (expected); no ELF/UF2
+  was produced; the linker map was preserved. See
+  `reviews/040-exclude-uri-lexbor.md`.
 - Configure success is not compilation, linking, or execution success, but
   **the PHP library now compiles and links as a complete static archive**
-  (`build/php-src/.libs/libphp.a`, now 9,699,540 bytes after Stage 38's
-  `-Os` build) — the first time in this project (Stage 36). 65+
+  (`build/php-src/.libs/libphp.a`, now 6,585,700 bytes after Stage 40's
+  lexbor exclusion) — the first time in this project (Stage 36). 65+
   individual object files (all of Zend including the full VM interpreter,
   `ext/standard`, `ext/reflection`, `ext/spl`'s remaining classes,
-  `ext/date`, `ext/pcre`, `ext/uri/uriparser`, `ext/hash`, `ext/json`,
-  `ext/lexbor`, `ext/random`, TSRM, and `sapi/embed`) now link into one
-  archive, plus a separate `microphp_allocator_probe` target that fully
-  compiles and links (PHP-independent). `scripts/build.sh php`
-  reproducibly reaches the Pico firmware link step (CMake/ninja building
-  `platform/pico/main_php.c` + `libphp.a` + the Pico SDK) as the current
-  first blocker — every previously-tracked compile-time cause
-  (`ext/spl/spl_directory.c`, `main/php_ini.c`'s scan-directory block,
-  `main/streams/glob_wrapper.c`, `main/streams/userspace.c`'s directory
-  callbacks, `main/streams/xp_socket.c`, `Zend/zend_alloc.c`'s mmap
-  dependency, and `Zend/zend_fibers.c`) has been excluded or fixed. **2
-  known, independent causes remain**, both substantially reduced by
-  Stage 38's section-splitting and dead-code elimination but not yet
-  resolved: the firmware image's flash/RAM size overflow (now 209,984 /
-  305,604 bytes, down from 4,590,168 / 360,072), and 40 undefined POSIX
-  process/filesystem/user-info symbols at the firmware link step
-  (confirmed genuinely reachable, not a `--gc-sections` gap — see
-  Stage 38 above for the full list and the largest-retained-object
-  evidence for future feature-trimming decisions).
+  `ext/date`, `ext/pcre`, `ext/uri` (RFC3986 and legacy parsers only;
+  `ext/uri/uriparser`), `ext/hash`, `ext/json`, `ext/random`, TSRM, and
+  `sapi/embed`) now link into one archive — `ext/lexbor` and
+  `ext/uri`'s WHATWG parser are excluded as of Stage 40 — plus a separate
+  `microphp_allocator_probe` target that fully compiles and links
+  (PHP-independent). `scripts/build.sh php` reproducibly reaches the Pico
+  firmware link step (CMake/ninja building `platform/pico/main_php.c` +
+  `libphp.a` + the Pico SDK) as the current first blocker — every
+  previously-tracked compile-time cause (`ext/spl/spl_directory.c`,
+  `main/php_ini.c`'s scan-directory block, `main/streams/glob_wrapper.c`,
+  `main/streams/userspace.c`'s directory callbacks,
+  `main/streams/xp_socket.c`, `Zend/zend_alloc.c`'s mmap dependency, and
+  `Zend/zend_fibers.c`) has been excluded or fixed, and the firmware
+  image's flash/RAM size overflow (the other of the 2 previously-known
+  causes) is now fully resolved by Stage 40. **1 known cause remains**:
+  41 undefined POSIX process/filesystem/user-info symbols at the firmware
+  link step (confirmed genuinely reachable, not a `--gc-sections` gap —
+  see Stage 38 and Stage 40 above for the full list and the
+  largest-retained-object evidence that led to this stage's feature
+  trimming).
 - PHP compilation and linking (as a library) are now verified. Firmware
   linking, PHP initialization, source execution, and device execution
   remain unverified.
-- 16 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 17 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -680,7 +723,8 @@
   `patches/013-exclude-userspace-dir-ops.patch`,
   `patches/014-exclude-xp-socket.patch`,
   `patches/015-zend-alloc-system-allocator.patch`,
-  `patches/016-disable-fibers.patch`. No optional PHP features are
+  `patches/016-disable-fibers.patch`,
+  `patches/017-exclude-lexbor.patch`. No optional PHP features are
   promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in

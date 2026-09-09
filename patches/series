@@ -15,3 +15,4 @@
 014-exclude-xp-socket.patch
 015-zend-alloc-system-allocator.patch
 016-disable-fibers.patch
+017-exclude-lexbor.patch

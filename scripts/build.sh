@@ -48,7 +48,20 @@ case "$stage" in
         # default-enabled --disable-fibers configure switch. See
         # reviews/035-codex-review-system-allocator.md and
         # reviews/036-disable-fibers.md.
-        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg --without-pcre-jit --disable-fibers) 2>&1 | tee logs/php-configure.log
+        # ext/lexbor (a ~1.6 MB bundled HTML/CSS/DOM engine) is outside the
+        # minimum PHP language runtime this target needs; its only
+        # consumer in this build is ext/uri's Uri\WhatWg\Url class (the
+        # WHATWG-spec URL parser). Disabling it via the default-enabled
+        # --disable-lexbor switch excludes lexbor and that one class;
+        # ext/uri itself stays enabled, since its Uri\Rfc3986\Uri class and
+        # its generic internal URI-parsing API (php_uri_get_parser() and
+        # friends) do not need lexbor and are depended on unconditionally
+        # by main/streams/streams.c and ext/standard's ftp:// and http://
+        # stream wrappers -- discovered only by attempting the real
+        # firmware link, not by inspection. See
+        # reviews/039-codex-review-link-reachability.md and
+        # reviews/040-exclude-uri-lexbor.md.
+        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg --without-pcre-jit --disable-fibers --disable-lexbor) 2>&1 | tee logs/php-configure.log
         ;;
     php)
         if [[ ! -x platform/pico/build-php.sh ]]; then

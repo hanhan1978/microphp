@@ -1,0 +1,280 @@
+Subject: Exclude the bundled lexbor HTML/CSS/DOM engine from the build
+
+reviews/039 directed excluding ext/uri and its internal ext/lexbor
+dependency as one unit, based on linker-map evidence that lexbor's
+Unicode/multi-byte-encoding tables were the largest concentration of
+retained code in the firmware link (~1.64 MB across three objects) and
+the dominant contributor to both the FLASH and RAM overflow reported in
+reviews/037/038. This target requires only a minimum PHP language
+runtime; URI/HTML/CSS/DOM URL processing (the WHATWG URL spec that
+ext/lexbor implements) is outside that minimum.
+
+Investigation before patching (per the review's explicit instruction to
+trace the build/registration relationship among ext/uri, ext/lexbor,
+main/internal_functions.c, and every HAVE_LEXBOR/URI reference before
+editing) found that ext/uri could not be excluded as a whole, unlike the
+review's initial framing suggested:
+
+- ext/lexbor/config.m4 has no configure opt-out today and always defines
+  HAVE_LEXBOR, even under --disable-all -- confirmed by reading the file,
+  matching the review's own finding.
+- ext/uri's WHATWG URL parser (uri_parser_whatwg.c) is lexbor's only
+  consumer in this pinned tree's default build. ext/dom also uses lexbor
+  upstream, but ext/dom is not built here at all (this target passes
+  --without-libxml and ext/dom is absent from the generated Makefile
+  regardless) -- confirmed by grepping every lexbor header/symbol
+  reference outside ext/lexbor itself.
+- An initial attempt to disable all of ext/uri (following the review's
+  literal suggestion to make "Lexbor follow" a --disable-uri decision)
+  broke the link: main/streams/streams.c and
+  ext/standard/ftp_fopen_wrapper.c/http_fopen_wrapper.c call
+  php_uri_get_parser()/php_uri_parse_to_struct()/php_uri_struct_free()
+  unconditionally -- these are PHP 8.5's new internal, generic
+  URI-parsing API, implemented in the same ext/uri/php_uri.c file that
+  also does the Uri\* class registration, and core stream-wrapper code
+  now depends on them regardless of whether the public Uri\* classes are
+  ever used. This was found only by attempting the real firmware link,
+  not by inspection -- the same discipline this project has followed
+  since reviews/022.
+- Tracing php_uri_get_parser(NULL)'s default resolution and grepping
+  uri_parser_rfc3986.c and uri_parser_php_parse_url.c confirmed neither
+  of the other two registered parsers (Uri\Rfc3986\Uri's RFC 3986 parser,
+  and the legacy parse_url()-compatible parser main/streams/streams.c
+  actually defaults to) references lexbor at all -- only
+  uri_parser_whatwg.c does.
+
+Given this, the correct realization of the review's underlying goal
+(remove the ~1.64 MB lexbor engine) is the inverse of its literal
+suggestion: ext/lexbor's own --disable-lexbor becomes the primary,
+independently-toggled switch (declared in ext/lexbor/config.m4, which
+build/config-stubs processes alphabetically before ext/uri/config.m4, so
+no early-declaration trick like Zend/zend_fibers.c's cross-cutting
+configure.ac option is needed here); ext/uri stays enabled and follows
+lexbor's setting only for its WHATWG-specific parser, class, and
+exception/enum registrations. ext/uri's Uri\Rfc3986\Uri class, the
+generic internal URI-parsing API, and the legacy php_parse_url-compatible
+parser are preserved unconditionally.
+
+Fix, five files:
+
+- ext/lexbor/config.m4: adds PHP_ARG_ENABLE([lexbor], ..., [yes], [no])
+  -- default-enabled, matching --disable-fibers's style -- and wraps the
+  file's entire existing body (AC_DEFINE([HAVE_LEXBOR]...),
+  PHP_NEW_EXTENSION, PHP_ADD_BUILD_DIR, PHP_ADD_INCLUDE,
+  PHP_INSTALL_HEADERS, PHP_SUBST) in "if test "$PHP_LEXBOR" != "no"; then
+  ... fi".
+- ext/uri/config.m4: builds the PHP_NEW_EXTENSION source list in a shell
+  variable (matching the pattern patches/010/012/014/016 already
+  established) and appends uri_parser_whatwg.c only when
+  $PHP_LEXBOR != "no"; PHP_ADD_EXTENSION_DEP(uri, lexbor) is guarded the
+  same way, since declaring a dependency on a module that isn't built
+  would be wrong.
+- ext/uri/uri_parser_whatwg.c is untouched and simply never compiled when
+  lexbor is disabled -- the same "exclude the file, don't modify it"
+  pattern as glob_wrapper.c/xp_socket.c/zend_fibers.c.
+- ext/uri/uri_parser_whatwg.h: guards its own content (the
+  php_uri_parser_whatwg extern, the two RINIT/deactivate function
+  declarations, and its #include "lexbor/url/url.h") with #ifdef
+  HAVE_LEXBOR, since ext/uri/php_uri.c includes this header
+  unconditionally.
+- ext/uri/php_uri.c: guards every real reference to the Uri\WhatWg\*
+  classes and the whatwg parser with #ifdef HAVE_LEXBOR --
+  is_list_of_whatwg_validation_errors(), the
+  Uri_WhatWg_InvalidUrlException/UrlValidationError/Url method
+  implementations, create_whatwg_uri(), php_uri_object_create_whatwg(),
+  the object_handlers_whatwg_uri static (also guarded to avoid an
+  unused-variable warning once its only users are gone), the four
+  Uri\WhatWg\* class registrations and the whatwg parser registration
+  inside PHP_MINIT_FUNCTION(uri) (interleaved with unguarded RFC3986/
+  generic registrations, so this required several separate guarded
+  regions rather than one contiguous block), the uri_deps[]
+  ZEND_MOD_REQUIRED("lexbor") entry (a runtime module-dependency check
+  that would otherwise fail MINIT entirely once lexbor is no longer a
+  registered module), and the PHP_RINIT/POST_ZEND_DEACTIVATE calls into
+  uri_parser_whatwg's own per-request hooks. The four
+  php_uri_ce_whatwg_*/object handler global variable declarations, the
+  REF_TYPE_FIBER-style REF_TYPE enum member, and every RFC3986/generic
+  function are left untouched and unconditional.
+- ext/uri/php_uri_arginfo.h: hand-edited, not regenerated by
+  build/gen_stub.php -- this cross-compilation environment has no host
+  PHP binary to run that generator (confirmed: `which php` finds nothing
+  in the builder image, the same constraint already documented for
+  patches/016's php_reflection_arginfo.h edit). Guards the four
+  contiguous blocks of Uri\WhatWg\* arginfo declarations, ZEND_METHOD
+  forward declarations, method tables, and the four
+  register_class_Uri_WhatWg_*() functions (the last of which runs to the
+  end of the file) with #ifdef HAVE_LEXBOR, matching php_uri.c's guards
+  exactly.
+
+No fake WHATWG parser, no reduced HTML/CSS/DOM shim, and no POSIX
+implementation was added. ext/uri's core plumbing, ext/date, PCRE, JSON,
+hash, random, Reflection, SPL, and ext/standard are all unchanged.
+
+Resolves: the largest single concentration of retained, non-essential
+code and data (ext/lexbor's Unicode/encoding tables) found in
+reviews/038's linker-map analysis, without breaking
+main/streams/streams.c's or ext/standard's ftp://\http:// wrappers'
+unconditional dependency on ext/uri's generic internal parsing API.
+Depends on: patches/010-exclude-spl-directory.patch,
+patches/012-exclude-glob-wrapper.patch,
+patches/014-exclude-xp-socket.patch, and
+patches/016-disable-fibers.patch (independent in content, but all
+establish and rely on the same "PHP_ARG_ENABLE + shell-variable source
+list" pattern this patch also uses).
+
+--- a/ext/lexbor/config.m4
++++ b/ext/lexbor/config.m4
+@@ -1,0 +1,26 @@
++dnl MicroPHP: ext/uri's WHATWG URL parser (uri_parser_whatwg.c) is the
++dnl only consumer of this extension in this pinned PHP tree's default
++dnl build (ext/dom also uses lexbor upstream, but ext/dom is not built
++dnl here at all -- confirmed via grep, this target passes --without-libxml
++dnl and ext/dom is not in the generated Makefile regardless). This file's
++dnl config.m4 runs alphabetically before ext/uri/config.m4 in
++dnl build/config-stubs's processing order, so $PHP_LEXBOR (declared here)
++dnl is already set by the time ext/uri/config.m4 reads it to decide
++dnl whether to add uri_parser_whatwg.c and register the Uri\WhatWg\*
++dnl classes -- no early-declaration trick (like ext0.m4) is needed, unlike
++dnl Zend/zend_fibers.c's cross-cutting configure.ac option. See
++dnl reviews/039-codex-review-link-reachability.md and
++dnl reviews/040-exclude-uri-lexbor.md.
++PHP_ARG_ENABLE([lexbor],
++  [whether to enable the bundled lexbor HTML/CSS/DOM engine],
++  [AS_HELP_STRING([--disable-lexbor],
++    [Disable the bundled lexbor engine. ext/uri's Uri\WhatWg\Url (and the
++     WHATWG URL parser backing it) requires lexbor and is excluded along
++     with it; ext/uri's Uri\Rfc3986\Uri class and its generic internal
++     URI-parsing API (used by ext/standard's ftp:// and http:// stream
++     wrappers) do not need lexbor and remain available.])],
++  [yes],
++  [no])
++
++if test "$PHP_LEXBOR" != "no"; then
++
+@@ -223,0 +250,2 @@
++
++fi dnl PHP_LEXBOR
+
+--- a/ext/uri/config.m4
++++ b/ext/uri/config.m4
+@@ -41,2 +41,14 @@
+-PHP_NEW_EXTENSION(uri, [php_uri.c php_uri_common.c uri_parser_rfc3986.c uri_parser_whatwg.c uri_parser_php_parse_url.c $URIPARSER_SOURCES], [no],,[$URI_CFLAGS -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1])
+-PHP_ADD_EXTENSION_DEP(uri, lexbor)
++dnl MicroPHP: uri_parser_whatwg.c (the Uri\WhatWg\Url parser) needs
++dnl ext/lexbor; $PHP_LEXBOR is already set by ext/lexbor/config.m4, which
++dnl build/config-stubs processes earlier, alphabetically, in the same
++dnl config.m4 pass. The rest of this extension (Uri\Rfc3986\Uri, the
++dnl legacy php_parse_url-compatible parser, and the generic
++dnl php_uri_get_parser()/php_uri_parse_to_struct()/php_uri_struct_free()
++dnl API that main/streams/streams.c and ext/standard's ftp:// and http://
++dnl stream wrappers depend on unconditionally) does not need lexbor and
++dnl always builds. See reviews/039-codex-review-link-reachability.md and
++dnl reviews/040-exclude-uri-lexbor.md.
++uri_sources="php_uri.c php_uri_common.c uri_parser_rfc3986.c uri_parser_php_parse_url.c $URIPARSER_SOURCES"
++if test "$PHP_LEXBOR" != "no"; then
++  uri_sources="$uri_sources uri_parser_whatwg.c"
++fi
+@@ -43,0 +56,5 @@
++PHP_NEW_EXTENSION(uri, [$uri_sources], [no],,[$URI_CFLAGS -DZEND_ENABLE_STATIC_TSRMLS_CACHE=1])
++if test "$PHP_LEXBOR" != "no"; then
++  PHP_ADD_EXTENSION_DEP(uri, lexbor)
++fi
++
+
+--- a/ext/uri/uri_parser_whatwg.h
++++ b/ext/uri/uri_parser_whatwg.h
+@@ -20,0 +21,7 @@
++
++/* MicroPHP: the WHATWG URL parser is implemented on top of ext/lexbor
++ * (lxb_url_t and friends), excluded on this target. php_uri.c includes
++ * this header unconditionally, so its content -- not the include itself
++ * -- is guarded here; see ext/uri/php_uri.c and
++ * reviews/040-exclude-uri-lexbor.md. */
++#ifdef HAVE_LEXBOR
+@@ -28,0 +36 @@
++#endif /* HAVE_LEXBOR */
+
+--- a/ext/uri/php_uri.c
++++ b/ext/uri/php_uri.c
+@@ -45,0 +46 @@
++#ifdef HAVE_LEXBOR
+@@ -46,0 +48 @@
++#endif /* HAVE_LEXBOR */
+@@ -48,0 +51 @@
++#ifdef HAVE_LEXBOR
+@@ -49,0 +53 @@
++#endif /* HAVE_LEXBOR */
+@@ -388,0 +393,12 @@
++/* MicroPHP: ext/uri's WHATWG URL parser (uri_parser_whatwg.c) is the only
++ * consumer of ext/lexbor in this pinned tree's default build (ext/dom also
++ * uses lexbor upstream, but ext/dom is not built here at all -- no
++ * libxml2). Everything specific to Uri\WhatWg\* below is guarded on
++ * HAVE_LEXBOR; the RFC3986 parser, the legacy php_parse_url-compatible
++ * parser, and the generic php_uri_get_parser()/php_uri_parse_to_struct()/
++ * php_uri_struct_free() API that main/streams/streams.c and
++ * ext/standard/ftp_fopen_wrapper.c/http_fopen_wrapper.c depend on
++ * unconditionally are all untouched and remain fully available. See
++ * reviews/039-codex-review-link-reachability.md and
++ * reviews/040-exclude-uri-lexbor.md. */
++#ifdef HAVE_LEXBOR
+@@ -408,0 +425 @@
++#endif /* HAVE_LEXBOR */
+@@ -419,0 +437 @@
++#ifdef HAVE_LEXBOR
+@@ -511,0 +530 @@
++#endif /* HAVE_LEXBOR */
+@@ -881,0 +901 @@
++#ifdef HAVE_LEXBOR
+@@ -1008,0 +1029 @@
++#endif /* HAVE_LEXBOR */
+@@ -1027,0 +1049 @@
++#ifdef HAVE_LEXBOR
+@@ -1031,0 +1054 @@
++#endif /* HAVE_LEXBOR */
+@@ -1086,0 +1110 @@
++#ifdef HAVE_LEXBOR
+@@ -1093,0 +1118 @@
++#endif /* HAVE_LEXBOR */
+@@ -1098,0 +1124 @@
++#ifdef HAVE_LEXBOR
+@@ -1101,0 +1128 @@
++#endif /* HAVE_LEXBOR */
+@@ -1108,0 +1136 @@
++#ifdef HAVE_LEXBOR
+@@ -1111,0 +1140 @@
++#endif /* HAVE_LEXBOR */
+@@ -1141,0 +1171 @@
++#ifdef HAVE_LEXBOR
+@@ -1144,0 +1175 @@
++#endif /* HAVE_LEXBOR */
+@@ -1150,0 +1182 @@
++#ifdef HAVE_LEXBOR
+@@ -1153,0 +1186 @@
++#endif /* HAVE_LEXBOR */
+
+--- a/ext/uri/php_uri_arginfo.h
++++ b/ext/uri/php_uri_arginfo.h
+@@ -100,0 +101,9 @@
++/* MicroPHP: hand-edited, not regenerated by build/gen_stub.php -- this
++ * environment has no host PHP binary to run that generator (a
++ * cross-compilation build environment only). Guards every Uri\WhatWg\*
++ * arginfo declaration, method table, and registration function to match
++ * ext/uri/php_uri.c's matching #ifdef HAVE_LEXBOR around the Uri\WhatWg\*
++ * method implementations. See
++ * reviews/039-codex-review-link-reachability.md and
++ * reviews/040-exclude-uri-lexbor.md. */
++#ifdef HAVE_LEXBOR
+@@ -184,0 +194 @@
++#endif /* HAVE_LEXBOR */
+@@ -218,0 +229 @@
++#ifdef HAVE_LEXBOR
+@@ -235,0 +247 @@
++#endif /* HAVE_LEXBOR */
+@@ -273,0 +286 @@
++#ifdef HAVE_LEXBOR
+@@ -312,0 +326 @@
++#endif /* HAVE_LEXBOR */
+@@ -367,0 +382 @@
++#ifdef HAVE_LEXBOR
+@@ -487,0 +503 @@
++#endif /* HAVE_LEXBOR */
