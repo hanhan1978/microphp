@@ -1,0 +1,200 @@
+Subject: Select Zend's system allocator at compile time when sys/mman.h is absent
+
+Zend/zend_alloc.c's default memory manager obtains 2 MiB-aligned, 2 MiB
+chunks via mmap() (or VirtualAlloc() on Windows). This target has no
+sys/mman.h (confirmed absent since reviews/001) and, regardless, has far
+less internal SRAM than a single default Zend chunk -- resizing the chunk
+geometry to fit is explicitly out of scope for this stage (reviews/033).
+
+Zend already ships a supported "system allocator" mode, normally selected
+at runtime via the USE_ZEND_ALLOC=0 environment variable: it builds a
+small zend_mm_heap descriptor with use_custom_heap set, and routes every
+emalloc()/efree()/erealloc() call through __zend_malloc()/__zend_free()/
+__zend_realloc() -- thin wrappers around the plain C library malloc()/
+free()/realloc(), which on this target are newlib's, ultimately backed by
+Pico's internal SRAM via the Pico SDK's own _sbrk retargeting (confirmed
+by the existing microphp_allocator_probe link evidence -- reviews/018/019
+-- not by execution). This target has no environment to read
+USE_ZEND_ALLOC from, so the selection must be compile-time.
+
+Investigation before patching (per reviews/033's explicit instruction to
+read and document every OS-allocation path in this file):
+
+- The `#include <sys/mman.h>` block (and its MAP_ANON/MAP_FAILED/
+  MAP_POPULATE/MAP_HUGETLB fallback macros and the _real_page_size
+  variable) is guarded only by `#ifndef _WIN32`, with no HAVE_SYS_MMAN_H
+  check at all -- the same class of implicit-POSIX-headers assumption
+  already found and fixed for DIR/dirent (patches/003/005), sockets
+  (patches/004/006/014), and syslog (patches/008).
+- zend_mm_mmap(), zend_mm_mmap_fixed(), and zend_mm_munmap() each already
+  branch on `#ifdef _WIN32` / `#else`; the `#else` (non-Windows) arm calls
+  mmap()/munmap() directly, unconditionally.
+- zend_mm_chunk_alloc_int() and zend_mm_chunk_extend() call only those
+  three primitives (plus, in chunk_extend's case, an already-dead
+  `#ifdef HAVE_MREMAP` branch -- HAVE_MREMAP is unset on this target
+  regardless of sys/mman.h, confirmed via main/php_config.h) -- once the
+  three primitives fail safely, both of these already propagate failure
+  correctly with no separate change needed.
+- zend_mm_chunk_truncate() has its own `#ifndef _WIN32` real-munmap
+  implementation, returning 1 (success); its `#else` (Windows) arm
+  already returns 0, since Windows can't truncate a mapping in place
+  either -- the same "unsupported, report failure" shape this target
+  needs.
+- zend_mm_init() calls zend_mm_chunk_alloc_int() and already returns NULL
+  with an explicit "Can't initialize heap" message if that fails -- no
+  change needed; it is simply never called once alloc_globals_ctor()
+  always selects the system allocator below.
+- zend_mm_shutdown() already checks `heap->use_custom_heap` first and
+  routes to `heap->custom_heap._free()` (our __zend_free(), i.e. plain
+  free()) before ever reaching the chunk-unmapping code below -- no
+  change needed.
+- start_memory_manager() unconditionally assigns
+  `REAL_PAGE_SIZE = sysconf(_SC_PAGESIZE)` under a bare `#ifndef _WIN32`.
+  Confirmed via a preprocessor probe that newlib's <unistd.h> *does*
+  define _SC_PAGESIZE (it is just a POSIX constant, unrelated to whether
+  sysconf() does anything meaningful) -- so this assignment was not
+  already excluded, and needed its own guard: once the sys/mman.h block
+  above is guarded, REAL_PAGE_SIZE falls back to the plain macro constant
+  ZEND_MM_PAGE_SIZE (not the mutable _real_page_size variable), and
+  assigning to a macro-expanded constant is a compile error. Found only
+  by tracing this specific consequence through, not by a narrow grep for
+  "mmap".
+- alloc_globals_ctor() is the actual allocator-selection point: under
+  `#if ZEND_MM_CUSTOM`, it currently only takes the system-allocator
+  branch when `getenv("USE_ZEND_ALLOC")` is set to a falsy value, and
+  otherwise falls through to zend_mm_init() (the real, mmap-based chunk
+  allocator). This target has no environment, so getenv() returning NULL
+  would take the *wrong* branch if left unchanged -- confirming the
+  review's point that this decision genuinely cannot be environment-based
+  here and must be forced at compile time instead.
+- __zend_malloc()/__zend_realloc()/__zend_free() (the system allocator's
+  three callback implementations) already wrap malloc()/realloc()/free()
+  with explicit zend_out_of_memory() calls on failure -- honest
+  out-of-memory behavior, unchanged, confirmed already correct upstream.
+- emalloc()/efree()/erealloc() (_emalloc/_efree/_erealloc in this file)
+  already check `heap->use_custom_heap` first and route to
+  `heap->custom_heap._malloc/_free/_realloc` before ever reaching the
+  chunk-based zend_mm_alloc_heap()/zend_mm_free_heap()/
+  zend_mm_realloc_heap() -- confirming that forcing use_custom_heap at
+  alloc_globals_ctor() time is sufficient to route all of PHP's
+  allocation through the system allocator, with no other engine-level
+  change required.
+- zend_memory_usage()/zend_memory_peak_usage()/zend_set_memory_limit()
+  read/write zend_mm_heap fields (size/real_size/peak/real_peak/limit)
+  that the system-allocator branch memsets to zero and never updates
+  again (only the internal chunked allocator's entry points update them).
+  This is pre-existing, documented upstream USE_ZEND_ALLOC=0 behavior,
+  not something this patch changes: memory_get_usage() reports 0 and the
+  memory_limit ini directive is not enforced when the system allocator is
+  selected, exactly as when a user sets USE_ZEND_ALLOC=0 today on any
+  platform.
+
+Fix, one file:
+
+- Zend/zend_alloc.c: guards the sys/mman.h include block, the non-Windows
+  bodies of zend_mm_munmap()/zend_mm_mmap_fixed()/zend_mm_mmap()/
+  zend_mm_chunk_truncate(), and start_memory_manager()'s REAL_PAGE_SIZE
+  assignment with "#if !defined(_WIN32) && defined(HAVE_SYS_MMAN_H)" (or
+  the equivalent #elif/#else arms). The three OS-allocation primitives
+  fail explicitly on this target with the same value their real
+  implementations already return on error (NULL for the pointer-returning
+  ones; zend_mm_munmap() is void and simply has nothing to unmap;
+  zend_mm_chunk_truncate() returns 0, matching Windows's own existing
+  "unsupported" return value). alloc_globals_ctor() is changed to compute
+  a `use_system_allocator` bool: forced to true at compile time under
+  "#if !defined(_WIN32) && !defined(HAVE_SYS_MMAN_H)", or the original
+  getenv("USE_ZEND_ALLOC")-based check otherwise -- Windows and
+  mmap-capable Unix behavior is byte-for-byte unchanged.
+
+ZEND_MM_CHUNK_SIZE, ZEND_MM_PAGE_SIZE, and all other allocator metadata
+geometry are untouched. No static 2 MiB (or any other fixed-size) buffer
+was introduced. No external RAM, flash, PSRAM, SD, or filesystem is used.
+Fiber (Zend/zend_fibers.c) is not addressed in this patch; it has the same
+sys/mman.h dependency and is excluded as a complete feature in a later,
+separate stage per the project owner's explicit decision.
+
+Resolves: "fatal error: sys/mman.h: No such file or directory" in
+Zend/zend_alloc.c.
+Depends on: none
+
+--- a/Zend/zend_alloc.c
++++ b/Zend/zend_alloc.c
+@@ -90 +90,5 @@
+-#ifndef _WIN32
++/* MicroPHP: this target has no sys/mman.h (no mmap/munmap/mremap). See the
++ * matching guards on zend_mm_munmap()/zend_mm_mmap_fixed()/zend_mm_mmap()/
++ * zend_mm_chunk_truncate()/start_memory_manager()/alloc_globals_ctor()
++ * below, and reviews/033-codex-review-socket-exclusion.md. */
++#if !defined(_WIN32) && defined(HAVE_SYS_MMAN_H)
+@@ -471 +475 @@
+-#else
++#elif defined(HAVE_SYS_MMAN_H)
+@@ -476,0 +481,6 @@
++#else
++	/* MicroPHP: no sys/mman.h on this target -- nothing was ever mapped by
++	 * zend_mm_mmap()/zend_mm_mmap_fixed() below, so there is nothing to
++	 * unmap. This function is only reachable from the real chunked
++	 * allocator, which alloc_globals_ctor() never selects here. See
++	 * reviews/033-codex-review-socket-exclusion.md. */
+@@ -498 +508 @@
+-#else
++#elif defined(HAVE_SYS_MMAN_H)
+@@ -517,0 +528,7 @@
++#else
++	/* MicroPHP: no sys/mman.h on this target -- fail explicitly, the same
++	 * value the real implementations above already return on error. This
++	 * function is only reachable from the real chunked allocator, which
++	 * alloc_globals_ctor() never selects here. See
++	 * reviews/033-codex-review-socket-exclusion.md. */
++	return NULL;
+@@ -534 +551 @@
+-#else
++#elif defined(HAVE_SYS_MMAN_H)
+@@ -563,0 +581,8 @@
++#else
++	/* MicroPHP: no sys/mman.h on this target -- fail explicitly, the same
++	 * value the real implementations above already return on error. This
++	 * function is only reachable from the real chunked allocator, which
++	 * alloc_globals_ctor() never selects here (it always chooses the
++	 * system allocator below instead). See
++	 * reviews/033-codex-review-socket-exclusion.md. */
++	return NULL;
+@@ -835 +860 @@
+-#ifndef _WIN32
++#if !defined(_WIN32) && defined(HAVE_SYS_MMAN_H)
+@@ -838,0 +864,6 @@
++	/* MicroPHP: no sys/mman.h on this target -- truncating a mapping in
++	 * place is not possible, so report failure exactly like the Windows
++	 * branch already does, rather than claiming a truncation happened.
++	 * This function is only reachable from the real chunked allocator,
++	 * which alloc_globals_ctor() never selects here. See
++	 * reviews/033-codex-review-socket-exclusion.md. */
+@@ -3281,0 +3313,14 @@
++#if !defined(_WIN32) && !defined(HAVE_SYS_MMAN_H)
++	/* MicroPHP: this target has no mmap/VirtualAlloc (no sys/mman.h) to
++	 * back Zend's default 2 MiB-chunk allocator, and no environment to
++	 * read USE_ZEND_ALLOC from. Force the same system-allocator path
++	 * USE_ZEND_ALLOC=0 selects at runtime elsewhere, chosen here at
++	 * compile time instead: __zend_malloc/__zend_free/__zend_realloc
++	 * below wrap the plain C library allocator, which on this target is
++	 * newlib's, backed by Pico's internal SRAM via the Pico SDK's own
++	 * _sbrk retargeting (confirmed by the microphp_allocator_probe link
++	 * evidence, not by execution). zend_mm_init() and its mmap-based
++	 * chunk allocator below are never reached. See
++	 * reviews/033-codex-review-socket-exclusion.md. */
++	bool use_system_allocator = true;
++#else
+@@ -3283 +3328,3 @@
+-	if (tmp && !ZEND_ATOL(tmp)) {
++	bool use_system_allocator = tmp && !ZEND_ATOL(tmp);
++#endif
++	if (use_system_allocator) {
+@@ -3332 +3379,7 @@
+-#ifndef _WIN32
++/* MicroPHP: without sys/mman.h, REAL_PAGE_SIZE is the fallback
++ * ZEND_MM_PAGE_SIZE compile-time constant (see the macro definitions near
++ * the top of this file), not the mutable _real_page_size variable -- it
++ * cannot be assigned to here. This target's chosen allocator (see
++ * alloc_globals_ctor() below) never uses REAL_PAGE_SIZE for real mmap
++ * alignment anyway. See reviews/033-codex-review-socket-exclusion.md. */
++#if !defined(_WIN32) && defined(HAVE_SYS_MMAN_H)

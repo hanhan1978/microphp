@@ -510,23 +510,75 @@
   `#include <sys/mman.h>` fatal error, the last remaining, already-known,
   out-of-scope cause from `reviews/007`'s original survey. See
   `reviews/032-exclude-xp-socket.md`.
-- Configure success is not compilation, linking, or execution success. 55+
-  individual object files have been confirmed compiling in isolation across
-  all stages (plus `ext/uri/uriparser`'s full source set, much of
-  `main/`, and a substantial portion of `Zend/Optimizer`), a separate
-  `microphp_allocator_probe` target that fully compiles and links
-  (PHP-independent), and `main_php.c.o` (PHP-dependent, warning-free).
-  `scripts/build.sh php` reproducibly reaches `Zend/zend_alloc.c` as the
-  current first blocker on the actual firmware build path —
-  `ext/spl/spl_directory.c`, `main/php_ini.c`'s scan-directory block,
-  `main/streams/glob_wrapper.c`, `main/streams/userspace.c`'s directory
-  callbacks, and `main/streams/xp_socket.c` are no longer reachable,
-  having been excluded rather than fixed. **1 known, independent cause
-  remains**: `sys/mman.h` (`Zend/zend_alloc.c`, `Zend/zend_fibers.c`).
-  The Pico SDK CMake `microphp` target's full link remains unexercised,
-  since it needs `libphp.a`, which does not yet exist.
+- Stage 33: an independent review
+  (`reviews/033-codex-review-socket-exclusion.md`) accepted the Stage 32
+  socket-transport exclusion and directed the next stage: make
+  `Zend/zend_alloc.c` compile and initialize safely without `mmap`, by
+  compile-time-selecting Zend's existing "system allocator" mode
+  (normally toggled at runtime via `USE_ZEND_ALLOC=0`) rather than
+  resizing Zend's 2 MiB chunk/page geometry or emulating `mmap`. Recorded
+  the project owner's explicit decision that Fiber
+  (`Zend/zend_fibers.c`) is outside the minimum Pico build and will be
+  excluded as a complete feature in its own later stage — not part of
+  this allocator patch.
+- Stage 34 accepted a fifteenth patch,
+  `patches/015-zend-alloc-system-allocator.patch`. Read and documented
+  every OS-allocation path in `Zend/zend_alloc.c`: the `sys/mman.h`
+  include (guarded only by a bare `#ifndef _WIN32`, no `HAVE_SYS_MMAN_H`
+  check, the same implicit-POSIX-headers gap already fixed for
+  dirent/sockets/syslog); `zend_mm_mmap()`/`zend_mm_mmap_fixed()`/
+  `zend_mm_munmap()` (each already `#ifdef _WIN32`/`#else`, needing a
+  third no-mman arm); `zend_mm_chunk_alloc_int()`/`zend_mm_chunk_extend()`
+  (self-correct once the three primitives above fail safely — confirmed
+  by reading their bodies, no separate change needed);
+  `zend_mm_chunk_truncate()` (extended to report failure the same way its
+  existing Windows arm already does); `zend_mm_init()`/`zend_mm_shutdown()`
+  (already correct, confirmed unreachable/safe respectively); and
+  **`start_memory_manager()`'s `REAL_PAGE_SIZE = sysconf(_SC_PAGESIZE)`
+  assignment** — found only by tracing the fallback-macro chain through,
+  since newlib's `<unistd.h>` does define `_SC_PAGESIZE` (a plain POSIX
+  constant), so this line was not already excluded and would otherwise
+  try to assign into a macro-expanded compile-time constant once the
+  `sys/mman.h` block is guarded. `alloc_globals_ctor()` now computes a
+  `use_system_allocator` bool forced to `true` at compile time when
+  `!defined(_WIN32) && !defined(HAVE_SYS_MMAN_H)` (confirmed this
+  target's lack of environment would otherwise take the *wrong*,
+  mmap-based branch via `getenv()` returning `NULL`), leaving Windows and
+  mmap-capable Unix behavior byte-for-byte unchanged. No `ZEND_MM_CHUNK_SIZE`/
+  `ZEND_MM_PAGE_SIZE`/allocator-geometry change, no static buffer, no
+  fabricated successful mapping. **`Zend/zend_alloc.lo` now compiles with
+  zero warnings, and `arm-none-eabi-nm -u` confirms no `mmap`/`munmap`/
+  `mremap` undefined symbol remains.** Re-ran the pre-existing,
+  PHP-independent `microphp_allocator_probe` link probe (`reviews/018`):
+  `_sbrk` still resolves from the Pico SDK's own newlib retargeting, not
+  a `nosys.specs` stub — build/link evidence only, not device execution.
+  Running the official `scripts/build.sh php` now advances dramatically
+  further — through the entire generated `Zend/zend_vm_execute.h`
+  interpreter and `Zend/zend_extensions.c` — before stopping at
+  `Zend/zend_fibers.c:47`'s own, separate `sys/mman.h` fatal error, the
+  next, already-deferred cause. See
+  `reviews/034-zend-alloc-system-allocator.md`.
+- Configure success is not compilation, linking, or execution success. 60+
+  individual object files have been confirmed compiling in isolation
+  across all stages (plus `ext/uri/uriparser`'s full source set, much of
+  `main/`, all of `Zend/Optimizer`, `Zend/zend_execute.c`, the entire
+  generated `Zend/zend_vm_execute.h` interpreter, and
+  `Zend/zend_extensions.c`), a separate `microphp_allocator_probe` target
+  that fully compiles and links (PHP-independent), and `main_php.c.o`
+  (PHP-dependent, warning-free). `scripts/build.sh php` reproducibly
+  reaches `Zend/zend_fibers.c` as the current first blocker on the actual
+  firmware build path — `ext/spl/spl_directory.c`, `main/php_ini.c`'s
+  scan-directory block, `main/streams/glob_wrapper.c`,
+  `main/streams/userspace.c`'s directory callbacks,
+  `main/streams/xp_socket.c`, and `Zend/zend_alloc.c`'s mmap dependency
+  are no longer reachable, having been excluded or fixed. **1 known,
+  independent cause remains**: `sys/mman.h` in `Zend/zend_fibers.c`
+  (Fiber, to be excluded as a complete feature per the project owner's
+  recorded decision). The Pico SDK CMake `microphp` target's full link
+  remains unexercised, since it needs `libphp.a`, which does not yet
+  exist.
 - PHP compilation, linking, startup, and execution remain unverified.
-- 14 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 15 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -539,8 +591,9 @@
   `patches/011-disable-ini-scandir.patch`,
   `patches/012-exclude-glob-wrapper.patch`,
   `patches/013-exclude-userspace-dir-ops.patch`,
-  `patches/014-exclude-xp-socket.patch`. No optional PHP features are
-  promised yet.
+  `patches/014-exclude-xp-socket.patch`,
+  `patches/015-zend-alloc-system-allocator.patch`. No optional PHP
+  features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.
