@@ -112,3 +112,43 @@ If real execution succeeds, the following stage can replace the diagnostic
 script with the first usable MicroPHP interaction model. If it fails, the
 phase markers will identify whether the next work belongs to PHP startup,
 runtime allocation, evaluation, output, or shutdown.
+
+## First hardware observation after this review
+
+The user connected real hardware after this review was written. The first
+board presented USB ID `2e8a:0003`, proving it was an RP2040 board; the RP2350
+UF2 was correctly rejected and no flash change occurred. The actual Pico 2 W
+was then connected and positively identified as:
+
+- BOOTSEL: `2e8a:000f Raspberry Pi RP2350 Boot`;
+- application USB: `2e8a:0009 Raspberry Pi Pico`;
+- serial number: `74CBADE893B9FB1E`;
+- USB CDC: `/dev/serial/by-id/usb-Raspberry_Pi_Pico_74CBADE893B9FB1E-if00`;
+- flashed UF2 SHA-256:
+  `28c646a09001e53dc1b6903730c961aa6a29c234489a232326dfd7581a715192`.
+
+The UF2 transfer completed and the board automatically changed from RP2350
+BOOTSEL to the Pico SDK application USB identity, proving that the firmware is
+accepted and starts far enough to initialize USB CDC.
+
+Capturing serial continuously across a physical power cycle produced exactly:
+
+```
+MicroPHP: initializing PHP (embed SAPI)...
+```
+
+No `PHP initialized`, failure, evaluation, shutdown, or periodic halted line
+followed during the observation window. The USB application device remained
+enumerated and did not show a reboot loop. This proves entry to `main()`, Pico
+stdio initialization, the two-second delay, and the marker immediately before
+`php_embed_init()`. It localizes the first runtime blocker inside
+`php_embed_init()`; it does not yet distinguish a hang, silent fault, bailout,
+or allocator exhaustion within that call.
+
+The next implementation must use this real boundary. Apply the startup audit
+and explicit php.ini-disable instruction above first, then add flushed phase
+markers at the narrowest practical sub-stages of embed/module startup. Do not
+keep power-cycling the same uninstrumented image. Capture each instrumented
+firmware hash and full serial transcript, and narrow the last-entered startup
+phase until the responsible call or subsystem is identified. Preserve the
+current successful linker and memory results while debugging runtime startup.
