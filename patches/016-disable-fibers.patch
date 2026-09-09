@@ -1,0 +1,396 @@
+Subject: Disable Fiber as an explicit, default-enabled build feature
+
+Zend/zend_fibers.c needs sys/mman.h (guarded native stack allocation) and
+Fiber has no use case on this bare-metal target: reviews/035 explicitly
+decided Fiber is outside the minimum Pico build, as a deliberate product
+decision -- not merely inferred from HAVE_SYS_MMAN_H being unset. This
+patch adds a default-enabled --disable-fibers configure switch and a
+single, clear compile-time capability macro (ZEND_FIBER_SUPPORT), then
+guards or excludes every real reference to Fiber implementation symbols
+across Zend, Reflection, and the observer subsystem so the target links
+with zero unresolved Fiber symbols, while normal PHP builds keep Fiber
+fully enabled by default.
+
+Investigation before patching (per reviews/035's explicit instruction to
+read every Fiber reference across Zend, Reflection, generated VM
+inputs/outputs, observers, and build files):
+
+- Zend/zend_fibers.c/.h: the complete Fiber implementation (native stack
+  allocation, context switching, the Fiber class, GC destructor-fiber
+  support). Excluded as a complete unit, the same pattern already used for
+  main/streams/glob_wrapper.c and main/streams/xp_socket.c -- the files
+  themselves are untouched and simply never compiled.
+- Zend/zend_vm_def.h and generated Zend/zend_vm_execute.h: the ZEND_TICKS
+  opcode handler calls zend_fiber_switch_block()/_unblock() around tick
+  callbacks, to prevent a fiber switch mid-callback. Confirmed via reading
+  zend_fibers.c that these two functions (plus zend_fiber_switch_blocked())
+  do nothing but maintain a reentrant counter that only zend_fibers.c's own
+  suspend/resume logic ever checks -- exactly matching reviews/035's own
+  hint that they "may become compile-time no-ops only after proving they
+  exist solely to prevent Fiber switches." Declaring them as always-present
+  no-op inline functions in zend_fibers.h (real implementation when
+  ZEND_FIBER_SUPPORT is defined, empty inline bodies otherwise) means
+  neither zend_vm_def.h nor the generated zend_vm_execute.h needs any
+  change at all -- the safest possible outcome for such a large generated
+  file.
+- Zend/zend_globals.h: current_fiber_context/main_fiber_context/active_fiber/
+  fiber_stack_size executor-global fields, and the zend_fiber_context/
+  zend_fiber forward-declared typedefs. Left unconditional and unchanged:
+  they are always-NULL/zero pointer-sized fields that no other file needs
+  guarded access to, and keeping them lets zend_generators.c's
+  EG(active_fiber) checks and zend_gc.c's !EG(active_fiber) check continue
+  to compile and behave correctly (always false/NULL) with zero changes to
+  those files.
+- Zend/zend_generators.h and zend_generators.c: ZEND_GENERATOR_IN_FIBER is
+  a plain bit-flag constant and check_node_running_in_fiber() only tests
+  EG(active_fiber)/the flag -- confirmed via reading the full call chain
+  that this is dead-but-safe code once active_fiber can never be set, with
+  no dependency on the actual zend_fiber struct layout. No change needed.
+- Zend/zend_objects_API.c: only #includes zend_fibers.h with no other
+  reference -- no change needed, the include becomes an empty no-op.
+- Zend/zend_default_classes.c: guards the single
+  zend_register_fiber_ce() call.
+- Zend/zend_execute_API.c: guards the zend_fiber_init()/zend_fiber_shutdown()
+  per-request init/shutdown calls.
+- Zend/zend.c: guards the OnUpdateFiberStackSize() INI handler (which
+  references ZEND_FIBER_DEFAULT_C_STACK_SIZE, only defined under
+  ZEND_FIBER_SUPPORT) and the fiber.stack_size STD_ZEND_INI_ENTRY
+  registration -- the ini setting has no meaning without Fiber. The three
+  EG(...fiber...) = NULL initializations in executor-globals startup are
+  left unconditional, matching zend_globals.h's field retention.
+- Zend/zend_observer.h and zend_observer.c: the fiber-init/switch/destroy
+  observer handler typedefs, registration functions, three zend_llist
+  instances (and their init/destroy calls), and notify functions are all
+  guarded as one unit -- confirmed via grep that these notify functions are
+  called only from zend_fibers.c and the register functions are called by
+  nothing in this tree, so nothing is lost by excluding the whole
+  subsystem rather than leaving an always-inert registration API.
+- Zend/zend_gc.c: the largest surface. gc_call_destructors(uint32_t,
+  uint32_t, zend_fiber *fiber) is kept unconditional (fiber is only ever
+  compared to NULL/GC_G(dtor_fiber), never dereferenced, so it works fine
+  with the always-available opaque zend_fiber type) except for one
+  GC_G(dtor_fiber) comparison inside it, which is guarded since the
+  gc_globals.dtor_fiber/dtor_fiber_running fields themselves are guarded
+  out. gc_create_destructor_fiber_error()/gc_start_destructor_fiber_error()/
+  gc_create_destructor_fiber()/remember_prev_exception()/
+  gc_call_destructors_in_fiber()/ZEND_FUNCTION(gc_destructor_fiber)/the
+  gc_destructor_fiber zend_internal_function are all guarded as one
+  contiguous unit. zend_gc_collect_cycles()'s call site now always takes
+  the direct gc_call_destructors(GC_FIRST_ROOT, end, NULL) path when Fiber
+  is disabled (matching reviews/035's explicit instruction to "use the
+  existing direct gc_call_destructors(..., NULL) path"), instead of
+  branching on EG(active_fiber) (which would always be NULL anyway, but
+  the else arm calling gc_call_destructors_in_fiber() would not compile).
+  gc_init()'s single line of real work (interning "gc_destructor_fiber" as
+  a function name) is guarded; the function itself stays, since
+  Zend/zend.c calls it unconditionally.
+- ext/reflection/php_reflection.h and php_reflection.c: reflection_fiber_ptr
+  and the six ReflectionFiber ZEND_METHOD implementations (__construct,
+  getFiber, getExecutingFile, getExecutingLine, getCallable, getTrace, plus
+  the REFLECTION_CHECK_VALID_FIBER macro) all dereference the full
+  zend_fiber/zend_fiber_context structs and are guarded as one unit,
+  matching the same guard in php_reflection_arginfo.h. The REF_TYPE_FIBER
+  enum member and its switch-case in the reference destructor are left
+  untouched -- confirmed via reading that constructing a ReflectionFiber is
+  the only code path that ever sets ref_type to REF_TYPE_FIBER, so once
+  that constructor is excluded the case is simply never reached, with no
+  need to renumber the enum.
+- ext/reflection/php_reflection_arginfo.h: hand-edited, not regenerated
+  through build/gen_stub.php -- this cross-compilation environment has no
+  host PHP binary to run that generator (confirmed: `which php` finds
+  nothing in the builder image). Guards the ReflectionFiber arginfo
+  declarations, the ZEND_METHOD forward declarations, the
+  class_ReflectionFiber_methods[] table, and register_class_ReflectionFiber()
+  to match php_reflection.c's guard exactly. This is recorded here and in
+  reviews/036-disable-fibers.md rather than silently deviating from the
+  stub/generated-file relationship this project otherwise preserves.
+- win32/build/config.w32: confirmed unmodified -- Windows keeps Fiber
+  enabled via its own build path, which this configure.ac option does not
+  touch, per reviews/035's explicit instruction not to modify the Windows
+  source list.
+
+Fix, configure.ac plus ten Zend/Reflection files, all keyed off one new
+macro:
+
+- configure.ac: adds AC_ARG_ENABLE([fibers], ..., [fibers='yes']) --
+  default-enabled, matching the existing --disable-fiber-asm option's
+  style in the same "Configuring Zend" section -- and defines
+  ZEND_FIBER_SUPPORT via AC_DEFINE only when $fibers = yes. Wraps the
+  existing fiber-asm/ucontext context-switch-backend detection in
+  `if test "$fibers" = "yes"; then ... fi`, so no assembly objects are
+  added and no ucontext.h probe (which could otherwise AC_MSG_FAILURE on a
+  platform with neither) ever runs when Fiber is disabled. Removes the
+  single `zend_fibers.c` line from the large, already-alphabetized Zend
+  PHP_ADD_SOURCES file list and re-adds it via a separate, small
+  `if test "$fibers" = "yes"; then PHP_ADD_SOURCES([Zend], [zend_fibers.c],
+  ...); fi` call afterward -- chosen over retyping the ~80-file list into a
+  shell variable (as patches/010/012/014 did for smaller lists), since
+  removing one line and adding one small conditional call is far less
+  error-prone for a list this size.
+- scripts/build.sh (this repository, not a php-src patch): passes
+  --disable-fibers on the prepare-php configure command line.
+- All ten Zend/Reflection files: guard every real reference to Fiber
+  implementation symbols with #ifdef ZEND_FIBER_SUPPORT, as detailed above.
+
+No reduced or single-Fiber shim was added. No Fiber class is left
+registered only to throw at runtime -- Fiber, FiberError, and
+ReflectionFiber are not registered on this target at all. Ordinary object
+destructors, cycle collection, generators, and the normal VM execution
+loop are all fully preserved and unaffected.
+
+Resolves: "fatal error: sys/mman.h: No such file or directory" in
+Zend/zend_fibers.c, and every subsequent Fiber-implementation-symbol
+reference that guarding only the mman.h include would have left dangling
+across Zend, the observer subsystem, and ext/reflection.
+Depends on: patches/015-zend-alloc-system-allocator.patch (independent in
+content, but Fiber's own sys/mman.h dependency was the next blocker only
+after that patch let Zend/zend_alloc.c compile).
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -1192,0 +1193,19 @@
++dnl MicroPHP: an explicit, default-enabled product switch for Fiber support
++dnl as a whole, independent of which context-switch backend (assembly vs
++dnl ucontext) the detection below would otherwise select. This lets the
++dnl MicroPHP build state its decision to disable Fiber directly
++dnl (--disable-fibers, passed by scripts/build.sh) rather than that
++dnl decision being merely inferred from HAVE_SYS_MMAN_H. Normal PHP builds
++dnl keep Fiber enabled by default. See
++dnl reviews/035-codex-review-system-allocator.md and
++dnl reviews/036-disable-fibers.md.
++AC_ARG_ENABLE([fibers],
++  [AS_HELP_STRING([--disable-fibers],
++    [Disable Fiber support (the Fiber class, ReflectionFiber, and the
++     underlying context-switch implementation)])],
++  [fibers=$enableval], [fibers='yes'])
++AS_VAR_IF([fibers], [yes],
++  [AC_DEFINE([ZEND_FIBER_SUPPORT], [1],
++    [Define to 1 if Fiber support (the Fiber class and its context-switch
++     implementation) is enabled.])])
++
+@@ -1293,0 +1313,5 @@
++dnl MicroPHP: skip context-switch backend detection entirely when Fiber is
++dnl disabled -- no assembly objects are added, no ucontext.h probe runs,
++dnl and AC_MSG_FAILURE can never trigger for a target with neither. See
++dnl reviews/036-disable-fibers.md.
++if test "$fibers" = "yes"; then
+@@ -1306,0 +1331 @@
++fi
+@@ -1770 +1794,0 @@
+-    zend_fibers.c
+@@ -1814,0 +1839,11 @@
++
++dnl MicroPHP: zend_fibers.c is added separately, only when Fiber support is
++dnl enabled, rather than retyping the large source list above with a shell
++dnl variable (as patches/010/012/014 did for smaller lists) -- removing a
++dnl single line from the list above and appending it here separately is
++dnl less error-prone for a list this size. See
++dnl reviews/036-disable-fibers.md.
++if test "$fibers" = "yes"; then
++  PHP_ADD_SOURCES([Zend], [zend_fibers.c],
++    [-DZEND_ENABLE_STATIC_TSRMLS_CACHE=1 $fiber_asm_cflag])
++fi
+
+--- a/Zend/zend_fibers.h
++++ b/Zend/zend_fibers.h
+@@ -25,0 +26,23 @@
++BEGIN_EXTERN_C()
++
++/* MicroPHP: these three are always declared, regardless of Fiber support,
++ * because Zend/zend_vm_def.h's ZEND_TICKS opcode handler calls them around
++ * tick callbacks to prevent a fiber switch mid-callback. When Fiber is
++ * disabled no fiber can ever exist to switch to, so the no-op bodies below
++ * are safe and let the generated Zend/zend_vm_execute.h stay completely
++ * unmodified. See reviews/035-codex-review-system-allocator.md and
++ * reviews/036-disable-fibers.md. */
++#ifdef ZEND_FIBER_SUPPORT
++ZEND_API void zend_fiber_switch_block(void);
++ZEND_API void zend_fiber_switch_unblock(void);
++ZEND_API bool zend_fiber_switch_blocked(void);
++#else
++static zend_always_inline void zend_fiber_switch_block(void) {}
++static zend_always_inline void zend_fiber_switch_unblock(void) {}
++static zend_always_inline bool zend_fiber_switch_blocked(void) { return false; }
++#endif
++
++END_EXTERN_C()
++
++#ifdef ZEND_FIBER_SUPPORT
++
+@@ -148,4 +170,0 @@
+-ZEND_API void zend_fiber_switch_block(void);
+-ZEND_API void zend_fiber_switch_unblock(void);
+-ZEND_API bool zend_fiber_switch_blocked(void);
+-
+@@ -166 +185,3 @@
+-#endif
++#endif /* ZEND_FIBER_SUPPORT */
++
++#endif /* ZEND_FIBERS_H */
+
+--- a/Zend/zend_default_classes.c
++++ b/Zend/zend_default_classes.c
+@@ -41,0 +42 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -42,0 +44 @@
++#endif
+
+--- a/Zend/zend_execute_API.c
++++ b/Zend/zend_execute_API.c
+@@ -202,0 +203 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -203,0 +205 @@
++#endif
+@@ -456,0 +459 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -457,0 +461 @@
++#endif
+
+--- a/Zend/zend.c
++++ b/Zend/zend.c
+@@ -238,0 +239 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -253,0 +255 @@
++#endif /* ZEND_FIBER_SUPPORT */
+@@ -273,0 +276 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -274,0 +278 @@
++#endif
+
+--- a/Zend/zend_observer.h
++++ b/Zend/zend_observer.h
+@@ -161,0 +162,5 @@
++/* MicroPHP: this whole fiber-observer subsystem (registration and notify)
++ * is only ever driven by Zend/zend_fibers.c, which is excluded as a
++ * complete unit when Fiber is disabled -- nothing else in this tree calls
++ * any of it. See reviews/036-disable-fibers.md. */
++#ifdef ZEND_FIBER_SUPPORT
+@@ -172,0 +178 @@
++#endif /* ZEND_FIBER_SUPPORT */
+
+--- a/Zend/zend_observer.c
++++ b/Zend/zend_observer.c
+@@ -32,0 +33 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -35,0 +37 @@
++#endif
+@@ -55,0 +58 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -58,0 +62 @@
++#endif
+@@ -110,0 +115 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -113,0 +119 @@
++#endif
+@@ -380,0 +387,6 @@
++/* MicroPHP: this whole fiber-observer subsystem is only ever driven by
++ * Zend/zend_fibers.c (the register functions are never called and the
++ * notify functions are never invoked by anything else in this tree), which
++ * is excluded as a complete unit when Fiber is disabled. See
++ * reviews/036-disable-fibers.md. */
++#ifdef ZEND_FIBER_SUPPORT
+@@ -436,0 +449 @@
++#endif /* ZEND_FIBER_SUPPORT */
+
+--- a/Zend/zend_gc.c
++++ b/Zend/zend_gc.c
+@@ -294,0 +295 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -296,0 +298 @@
++#endif
+@@ -536,0 +539 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -538,0 +542 @@
++#endif
+@@ -584,0 +589 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -586,0 +592 @@
++#endif
+@@ -1858,0 +1865 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -1869,0 +1877 @@
++#endif /* ZEND_FIBER_SUPPORT */
+@@ -1871 +1879,3 @@
+-/* Call destructors for garbage in the buffer. */
++/* Call destructors for garbage in the buffer. This is used both by the
++ * direct, non-fiber destructor path (fiber == NULL) and, when Fiber
++ * support is enabled, by the destructor-fiber path below (fiber != NULL). */
+@@ -1898,0 +1909 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -1903,0 +1915 @@
++#endif
+@@ -1911,0 +1924 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -1992,0 +2006 @@
++#endif /* ZEND_FIBER_SUPPORT */
+@@ -2094,0 +2109 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -2099,0 +2115,6 @@
++#else
++			/* MicroPHP: Fiber is disabled, so EG(active_fiber) is always
++			 * NULL -- always take the direct, non-fiber destructor path.
++			 * See reviews/036-disable-fibers.md. */
++			gc_call_destructors(GC_FIRST_ROOT, end, NULL);
++#endif
+@@ -2320,0 +2342 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -2360,0 +2383 @@
++#endif /* ZEND_FIBER_SUPPORT */
+@@ -2363,0 +2387 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -2367,0 +2392 @@
++#endif
+
+--- a/ext/reflection/php_reflection.h
++++ b/ext/reflection/php_reflection.h
+@@ -48,0 +49 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -49,0 +51 @@
++#endif
+
+--- a/ext/reflection/php_reflection.c
++++ b/ext/reflection/php_reflection.c
+@@ -104,0 +105 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -105,0 +107 @@
++#endif
+@@ -7740,0 +7743,7 @@
++/* MicroPHP: the whole ReflectionFiber implementation dereferences the full
++ * zend_fiber/zend_fiber_context structs (only defined when Fiber support
++ * is enabled) and references zend_ce_fiber, so it is excluded as a
++ * complete unit -- matching ext/reflection/php_reflection_arginfo.h's
++ * matching guard on register_class_ReflectionFiber() and
++ * class_ReflectionFiber_methods[]. See reviews/036-disable-fibers.md. */
++#ifdef ZEND_FIBER_SUPPORT
+@@ -7865,0 +7875 @@
++#endif /* ZEND_FIBER_SUPPORT */
+@@ -8182,0 +8193 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -8185,0 +8197 @@
++#endif
+
+--- a/ext/reflection/php_reflection_arginfo.h
++++ b/ext/reflection/php_reflection_arginfo.h
+@@ -682,0 +683,8 @@
++/* MicroPHP: hand-edited, not regenerated by build/gen_stub.php -- this
++ * environment has no host PHP binary to run that generator (a
++ * cross-compilation build environment only). Guards the ReflectionFiber
++ * arginfo, method table, and registration function to match
++ * ext/reflection/php_reflection.c's matching #ifdef ZEND_FIBER_SUPPORT
++ * around the ReflectionFiber method implementations. See
++ * reviews/036-disable-fibers.md. */
++#ifdef ZEND_FIBER_SUPPORT
+@@ -699,0 +708 @@
++#endif /* ZEND_FIBER_SUPPORT */
+@@ -978,0 +988 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -984,0 +995 @@
++#endif /* ZEND_FIBER_SUPPORT */
+@@ -1343,0 +1355 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -1352,0 +1365 @@
++#endif /* ZEND_FIBER_SUPPORT */
+@@ -1881,0 +1895 @@
++#ifdef ZEND_FIBER_SUPPORT
+@@ -1890,0 +1905 @@
++#endif /* ZEND_FIBER_SUPPORT */

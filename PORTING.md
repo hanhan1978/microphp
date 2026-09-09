@@ -558,27 +558,73 @@
   `Zend/zend_fibers.c:47`'s own, separate `sys/mman.h` fatal error, the
   next, already-deferred cause. See
   `reviews/034-zend-alloc-system-allocator.md`.
-- Configure success is not compilation, linking, or execution success. 60+
-  individual object files have been confirmed compiling in isolation
-  across all stages (plus `ext/uri/uriparser`'s full source set, much of
-  `main/`, all of `Zend/Optimizer`, `Zend/zend_execute.c`, the entire
-  generated `Zend/zend_vm_execute.h` interpreter, and
-  `Zend/zend_extensions.c`), a separate `microphp_allocator_probe` target
-  that fully compiles and links (PHP-independent), and `main_php.c.o`
-  (PHP-dependent, warning-free). `scripts/build.sh php` reproducibly
-  reaches `Zend/zend_fibers.c` as the current first blocker on the actual
-  firmware build path — `ext/spl/spl_directory.c`, `main/php_ini.c`'s
-  scan-directory block, `main/streams/glob_wrapper.c`,
-  `main/streams/userspace.c`'s directory callbacks,
-  `main/streams/xp_socket.c`, and `Zend/zend_alloc.c`'s mmap dependency
-  are no longer reachable, having been excluded or fixed. **1 known,
-  independent cause remains**: `sys/mman.h` in `Zend/zend_fibers.c`
-  (Fiber, to be excluded as a complete feature per the project owner's
-  recorded decision). The Pico SDK CMake `microphp` target's full link
-  remains unexercised, since it needs `libphp.a`, which does not yet
-  exist.
-- PHP compilation, linking, startup, and execution remain unverified.
-- 15 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- Stage 35: an independent review
+  (`reviews/035-codex-review-system-allocator.md`) accepted the Stage 34
+  no-mmap system-allocator selection and directed the next stage: disable
+  Fiber as a complete, explicit MicroPHP build feature (an intentional
+  product decision, not merely inferred from `HAVE_SYS_MMAN_H`), via a
+  default-enabled `--disable-fibers` configure switch, while preserving
+  ordinary calls, generators, non-Fiber VM execution, cycle collection,
+  and Windows/upstream Fiber behavior by default.
+- Stage 36 accepted a sixteenth patch,
+  `patches/016-disable-fibers.patch` (`configure.ac` plus ten
+  Zend/Reflection files), and updated `scripts/build.sh` to pass
+  `--disable-fibers`. Read every real Fiber reference across Zend,
+  Reflection, the observer subsystem, and the generated VM files. Key
+  finding: declaring `zend_fiber_switch_block()`/`_unblock()`/`_blocked()`
+  (called by `Zend/zend_vm_def.h`'s `ZEND_TICKS` handler to prevent a
+  fiber switch mid-tick-callback) as always-present, real-or-no-op inline
+  functions in `zend_fibers.h` meant **neither `zend_vm_def.h` nor the
+  generated `zend_vm_execute.h` needed any change at all**. Guarded
+  `zend_gc.c`'s destructor-fiber mechanism as one unit, restructuring
+  `zend_gc_collect_cycles()` to always take the existing direct
+  `gc_call_destructors(..., NULL)` path per the review's own instruction.
+  Guarded `ext/reflection`'s `ReflectionFiber` implementation and
+  hand-edited the generated `php_reflection_arginfo.h` to match (no host
+  PHP binary is available in this cross-compilation environment to run
+  `build/gen_stub.php`, recorded explicitly rather than silently
+  deviating). Windows and `win32/build/config.w32` were confirmed
+  untouched. **`Zend/zend_fibers.lo` and both Fiber assembly objects are
+  absent from the generated Makefile; `arm-none-eabi-nm -u
+  .libs/libphp.a` shows zero remaining `zend_fiber_*`/`zend_ce_fiber`
+  symbols.** Running the official `scripts/build.sh php` now reaches a
+  landmark: **`build/php-src/.libs/libphp.a` compiles and links
+  successfully for the first time in this project's history.** The
+  official build then reaches the Pico firmware build/link stage for the
+  first time and stops there on two new, independent causes: the firmware
+  image overflows Pico 2 W's flash by ~4.4 MB and RAM by ~350 KB as
+  linked today, and ~40 POSIX process/filesystem/user-info symbols
+  (`fork`/`exec*`/`wait*`/`pipe`/`popen`/`chdir`/`getcwd`/`lstat`/
+  `getpwnam`/`select`/etc., from `ext/standard/proc_open.c`,
+  `main/main.c`, `ext/standard/php_glob.c`, and more) are undefined at
+  the firmware link. `Zend/zend_call_stack.c` — flagged by `reviews/035`
+  as a possible next `sys/mman.h` boundary — is confirmed to already
+  compile and link cleanly, not a blocker. See
+  `reviews/036-disable-fibers.md`.
+- Configure success is not compilation, linking, or execution success, but
+  **the PHP library now compiles and links as a complete static archive**
+  (`build/php-src/.libs/libphp.a`) — the first time in this project. 65+
+  individual object files (all of Zend including the full VM interpreter,
+  `ext/standard`, `ext/reflection`, `ext/spl`'s remaining classes,
+  `ext/date`, `ext/pcre`, `ext/uri/uriparser`, `ext/hash`, `ext/json`,
+  `ext/lexbor`, `ext/random`, TSRM, and `sapi/embed`) now link into one
+  archive, plus a separate `microphp_allocator_probe` target that fully
+  compiles and links (PHP-independent). `scripts/build.sh php`
+  reproducibly reaches the Pico firmware link step (CMake/ninja building
+  `platform/pico/main_php.c` + `libphp.a` + the Pico SDK) as the current
+  first blocker — every previously-tracked compile-time cause
+  (`ext/spl/spl_directory.c`, `main/php_ini.c`'s scan-directory block,
+  `main/streams/glob_wrapper.c`, `main/streams/userspace.c`'s directory
+  callbacks, `main/streams/xp_socket.c`, `Zend/zend_alloc.c`'s mmap
+  dependency, and `Zend/zend_fibers.c`) has been excluded or fixed. **2
+  known, independent causes remain, both newly discovered only because
+  the library now links**: the firmware image's flash/RAM size overflow,
+  and ~40 undefined POSIX process/filesystem/user-info symbols at the
+  firmware link step (see Stage 36 above for the full list).
+- PHP compilation and linking (as a library) are now verified. Firmware
+  linking, PHP initialization, source execution, and device execution
+  remain unverified.
+- 16 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -592,8 +638,9 @@
   `patches/012-exclude-glob-wrapper.patch`,
   `patches/013-exclude-userspace-dir-ops.patch`,
   `patches/014-exclude-xp-socket.patch`,
-  `patches/015-zend-alloc-system-allocator.patch`. No optional PHP
-  features are promised yet.
+  `patches/015-zend-alloc-system-allocator.patch`,
+  `patches/016-disable-fibers.patch`. No optional PHP features are
+  promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

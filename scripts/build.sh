@@ -33,7 +33,13 @@ case "$stage" in
         # doesn't have; the bundled pcre2_jit_compile.c still builds (as an
         # inert stub) but no longer touches mman.h once JIT is off. See
         # reviews/014-exclude-opcache-and-pcre-jit.md.
-        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg --without-pcre-jit) 2>&1 | tee logs/php-configure.log
+        # Fiber needs sys/mman.h (guarded native stack + guard pages) and has
+        # no use case on this target; disabled as an explicit product
+        # decision (not merely inferred from HAVE_SYS_MMAN_H) via the
+        # default-enabled --disable-fibers configure switch. See
+        # reviews/035-codex-review-system-allocator.md and
+        # reviews/036-disable-fibers.md.
+        (cd build/php-src && ./configure --host=arm-none-eabi --build=$(uname -m)-unknown-linux-gnu --disable-all --without-libxml --enable-embed=static --disable-cli --disable-cgi --disable-phpdbg --without-pcre-jit --disable-fibers) 2>&1 | tee logs/php-configure.log
         ;;
     php)
         if [[ ! -x platform/pico/build-php.sh ]]; then
