@@ -730,37 +730,86 @@
   always-false stub. Firmware link still fails (expected, smaller set);
   no ELF/UF2 was produced; the linker map was preserved. See
   `reviews/042-exclude-external-process.md`.
-- Configure success is not compilation, linking, or execution success, but
-  **the PHP library now compiles and links as a complete static archive**
-  (`build/php-src/.libs/libphp.a`, now 6,561,280 bytes after Stage 42's
-  process-family exclusion) — the first time in this project (Stage 36).
-  65+ individual object files (all of Zend including the full VM
-  interpreter, `ext/standard`, `ext/reflection`, `ext/spl`'s remaining
-  classes, `ext/date`, `ext/pcre`, `ext/uri` (RFC3986 and legacy parsers
-  only; `ext/uri/uriparser`), `ext/hash`, `ext/json`, `ext/random`, TSRM,
-  and `sapi/embed`) now link into one archive — `ext/lexbor` and
-  `ext/uri`'s WHATWG parser (Stage 40), and `exec`/`system`/`passthru`/
-  `shell_exec`/`proc_open`-family/`popen`/`pclose`/`mail` (Stage 42) are
-  excluded — plus a separate `microphp_allocator_probe` target that fully
-  compiles and links (PHP-independent). `scripts/build.sh php`
-  reproducibly reaches the Pico firmware link step (CMake/ninja building
-  `platform/pico/main_php.c` + `libphp.a` + the Pico SDK) as the current
-  first blocker — every previously-tracked compile-time cause
-  (`ext/spl/spl_directory.c`, `main/php_ini.c`'s scan-directory block,
-  `main/streams/glob_wrapper.c`, `main/streams/userspace.c`'s directory
-  callbacks, `main/streams/xp_socket.c`, `Zend/zend_alloc.c`'s mmap
-  dependency, and `Zend/zend_fibers.c`) has been excluded or fixed, and
-  the firmware image's flash/RAM size overflow (the other of the 2
-  previously-known causes) has been fully resolved since Stage 40. **1
-  known cause remains**: 30 undefined POSIX filesystem/user-info/misc
-  symbols at the firmware link step (down from 41 before Stage 42 —
-  confirmed genuinely reachable, not a `--gc-sections` gap; every symbol
-  traced to its calling object/function — see Stage 38, 40, and 42 above
-  for the full lists and the evidence that led to each stage's feature
-  trimming).
-- PHP compilation and linking (as a library) are now verified. Firmware
-  linking, PHP initialization, source execution, and device execution
-  remain unverified.
+- Stage 43: an independent review
+  (`reviews/043-codex-review-external-process-exclusion.md`) accepted the
+  Stage 42 external-process exclusion and directed implementing a small,
+  explicit Pico platform compatibility layer for the 30 remaining
+  undefined symbols, with the immediate goal of producing the first
+  firmware ELF and UF2: every operation must either provide meaningful
+  bare-metal behavior or fail with an accurate return value and `errno`,
+  never a fabricated success.
+- Stage 44 added `platform/pico/posix_shims.c` (new file, ~30 functions)
+  to the `microphp` CMake target — **zero `php-src` patch was needed**;
+  every remaining symbol was resolvable entirely from the platform
+  layer, confirmed by checking `git -C php-src status --porcelain` (the
+  real pinned submodule) stayed empty throughout. Investigated every
+  symbol's exact prototype (from this toolchain's own newlib headers),
+  every real caller in the retained build, and why each is genuinely
+  undefined rather than a `--gc-sections` gap. Two symbols
+  (`php_sys_readlink`, `VCWD_UTIME`) turned out not to be real POSIX
+  names at all: they are `Zend/zend_virtual_cwd.h` macros
+  (`#ifdef HAVE_SYMLINK`/`#ifdef HAVE_UTIME`) that are simply undefined
+  on this target, so their call sites compile as implicit calls to
+  literal functions of those names — resolved by implementing real
+  functions with those exact names in the platform layer, with no
+  `php-src` change. Implemented: a single fixed virtual process identity
+  (UID/GID 0 — an accurate description of bare metal's real, unmediated
+  privilege level, not a fabricated elevation — hostname "microphp";
+  `getuid`/`getgid`/`getppid`/`getgroups`/`gethostname`/`getpwuid`/
+  `getpwnam`/`getgrnam`/`getpwnam_r`/`getpwuid_r` all agree); a
+  root-only virtual CWD (`chdir("/")`/`getcwd()` succeed, everything
+  else fails `ENOENT`); every filesystem mutation/metadata operation
+  (`chmod`/`chown`/`mkdir`/`rmdir`/`lstat`/`_stat`/`_link`/`_unlink`/
+  `php_sys_readlink`/`VCWD_UTIME`) honestly fails `ENOENT` (no mounted
+  filesystem exists, a known and documented gap versus the CWD group:
+  `stat("/")` also fails); `dup`/`fsync`/`ftruncate` fail `EBADF`/
+  `ENOSYS`; `getdtablesize` returns a fixed constant (never fails, by
+  POSIX contract); `select` fails `ENOSYS` (no I/O multiplexer exists);
+  `sleep` is a **real** implementation using the Pico SDK's hardware
+  timer (`sleep_ms()`); `sysconf` implements only `_SC_ARG_MAX`
+  (returning `4096`, the same constant `exec.c`'s own fallback already
+  used, preserving `escapeshellcmd()`/`escapeshellarg()`'s shared length
+  bound untouched since Stage 42); `umask` is a real, stateful
+  implementation (POSIX `umask()` never fails). Allocation-free
+  throughout. **Result: the Pico firmware link succeeds for the first
+  time in this project's history.** `microphp.elf`, `.uf2`, `.bin`, and
+  `.hex` are all produced; `arm-none-eabi-nm -u` on the final ELF reports
+  zero unresolved symbols. FLASH usage: 2,693,324 of 4,194,304 bytes
+  (64.2%, 1,500,980 bytes free). Main-bank RAM usage: 104,852 of 524,288
+  bytes (20.0%, 419,436 bytes free); the RP2350's per-core stack lives in
+  a separate scratch-RAM region outside the main bank, standard
+  unmodified Pico SDK behavior. No PHP feature was changed; no process
+  syscall stub was reintroduced; no filesystem, networking, or threading
+  was added. PHP initialization, source execution, and device execution
+  remain unverified — this stage's boundary is ELF/UF2 creation only. See
+  `reviews/044-pico-posix-compat-layer.md`.
+- Configure success is not compilation, linking, or execution success,
+  but **PHP now compiles, links as a library, AND links into a complete
+  Pico firmware image** — the first time in this project's history that
+  every stage of the official pipeline (`scripts/build.sh php`) succeeds
+  end to end. `build/php-src/.libs/libphp.a` (6,561,280 bytes, unchanged
+  since Stage 42 — this milestone needed no `php-src` change at all) links
+  against `platform/pico/posix_shims.c`'s ~30 platform-layer POSIX
+  compatibility functions (Stage 44) to produce `microphp.elf`/`.uf2`/
+  `.bin`/`.hex`, with **zero unresolved symbols** in the final image
+  (confirmed via `arm-none-eabi-nm -u`). 65+ individual object files (all
+  of Zend including the full VM interpreter, `ext/standard`,
+  `ext/reflection`, `ext/spl`'s remaining classes, `ext/date`, `ext/pcre`,
+  `ext/uri` (RFC3986 and legacy parsers only; `ext/uri/uriparser`),
+  `ext/hash`, `ext/json`, `ext/random`, TSRM, and `sapi/embed`) link into
+  `libphp.a` — `ext/lexbor` and `ext/uri`'s WHATWG parser (Stage 40), and
+  `exec`/`system`/`passthru`/`shell_exec`/`proc_open`-family/`popen`/
+  `pclose`/`mail` (Stage 42) are excluded — which then links into the
+  firmware alongside `platform/pico/main_php.c` and the Pico SDK. Every
+  previously-tracked cause across this project's history (see Stages 4-42
+  above) has been excluded, fixed, or (for the 30 POSIX symbols) given an
+  honest platform-layer implementation. **No known blocking cause
+  remains for building and linking a MicroPHP firmware image.** FLASH
+  usage is 64.2% (1,500,980 bytes free); main-bank RAM usage is 20.0%
+  (419,436 bytes free).
+- PHP compilation, library linking, and firmware linking are now all
+  verified. PHP initialization, source execution, and device execution
+  remain unverified — no firmware has been flashed to real hardware yet.
 - 18 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,

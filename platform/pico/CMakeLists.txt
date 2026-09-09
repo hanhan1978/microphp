@@ -25,7 +25,15 @@ pico_add_extra_outputs(microphp_platform_probe)
 set(MICROPHP_PHP_SRC_DIR "${CMAKE_SOURCE_DIR}/../../build/php-src")
 set(MICROPHP_PHP_LIB "${MICROPHP_PHP_SRC_DIR}/.libs/libphp.a")
 
-add_executable(microphp main_php.c)
+# posix_shims.c: the Pico platform compatibility layer for the POSIX/
+# newlib symbols the retained PHP runtime still references after
+# patches/001-018 (Zend core, ext/standard, ext/spl, ext/date, ext/pcre,
+# ext/uri, ext/hash, ext/json, ext/random, TSRM, sapi/embed). None of
+# these are scattered into php-src patches -- the boundary belongs here,
+# in target-specific platform code, not in PHP source. See
+# reviews/043-codex-review-external-process-exclusion.md and
+# reviews/044-pico-posix-compat-layer.md.
+add_executable(microphp main_php.c posix_shims.c)
 target_include_directories(microphp PRIVATE
     "${MICROPHP_PHP_SRC_DIR}"
     "${MICROPHP_PHP_SRC_DIR}/main"
