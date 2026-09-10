@@ -1,0 +1,80 @@
+Subject: Add per-module MINIT phase markers to localize the Stage 046 hang
+
+reviews/047 accepted the Stage 046 startup-phase markers and reported
+real-hardware verification of the instrumented firmware: the captured
+serial transcript reached "MINIT: php_init_config (ini) done." and then
+stopped, with no later marker appearing. This proves signal/SAPI
+startup, the Zend engine core, and php.ini suppression all complete, and
+localizes the hang to somewhere inside zend_startup_modules() (which
+runs every registered extension's MINIT in turn), before it returns.
+
+reviews/047 directed instrumenting the one common function every
+module's MINIT passes through, rather than patching each of ext/date,
+ext/pcre, ext/hash, ext/json, ext/random, ext/reflection, ext/spl,
+ext/standard, and ext/uri separately. Reading Zend/zend_API.c's
+zend_startup_module_ex() (the function zend_startup_modules() ->
+zend_hash_apply(&module_registry, zend_startup_module_zval) ->
+zend_startup_module_ex() calls for every registered module, in
+dependency-sorted order) found exactly one call site every module's
+MINIT passes through: `module->module_startup_func(module->type,
+module->module_number)`.
+
+This patch adds a flushed printf immediately before that call (naming
+the module about to start) and immediately after it returns (naming the
+module again, plus "completed" or "FAILED" depending on the return
+value) -- so a single firmware run's transcript names the exact module
+whose MINIT never returns, by simple presence/absence of its matching
+"completed" line. Modules with no module_startup_func at all (the
+existing `if (module->module_startup_func) { ... }` guard's implicit
+else case) are now also reported, via a new else branch, so the
+transcript accounts for every module in registration order even when
+there is nothing to hang on -- without this, a module with no MINIT
+would be silently skipped in the transcript, which could be
+misidentified as "still starting" if the actual failure is in the next
+module instead.
+
+Control flow is unchanged: the FAILURE check, the zend_error_noreturn()
+call on failure, and the EG(current_module) reset are identical to
+upstream -- only the call's return value is now captured into a local
+variable first (module_minit_result) so it can be printed before the
+existing FAILURE comparison, instead of being compared inline. Module
+registration order, dependency sorting, and startup order are untouched.
+
+This is temporary diagnostic instrumentation for runtime validation, not
+a permanent feature -- labeled as such in the comment, alongside
+patches/019's existing Stage 046 markers, which remain active for this
+diagnostic run per reviews/047's explicit instruction.
+
+--- a/Zend/zend_API.c
++++ b/Zend/zend_API.c
+@@ -2461,0 +2462,17 @@
++	/* MicroPHP: temporary runtime-validation phase markers (reviews/047's
++	 * captured serial transcript localized the Stage 046 hang to
++	 * somewhere inside zend_startup_modules(), before it returns, but
++	 * did not identify which module's MINIT is responsible). Printed
++	 * immediately before/after the one call site every module's MINIT
++	 * passes through, so a single firmware run identifies the exact
++	 * module whose MINIT does not return, without patching date, PCRE,
++	 * hash, JSON, random, Reflection, SPL, standard, or URI separately.
++	 * Control flow (the FAILURE check, zend_error_noreturn call, and
++	 * EG(current_module) reset) is unchanged -- only the call's return
++	 * value is now captured into a local first so it can be printed.
++	 * Modules with no module_startup_func are reported too (the else
++	 * branch below), so the transcript accounts for every module in
++	 * registration order even when there is nothing to hang on. Remove
++	 * once the responsible module is identified and fixed. See
++	 * reviews/047-codex-review-runtime-instrumentation.md and
++	 * reviews/048-module-minit-localization.md. */
+@@ -2464 +2481,7 @@
+-		if (module->module_startup_func(module->type, module->module_number)==FAILURE) {
++		printf("MicroPHP: MINIT: module '%s' starting...\n", module->name);
++		fflush(stdout);
++		zend_result module_minit_result = module->module_startup_func(module->type, module->module_number);
++		printf("MicroPHP: MINIT: module '%s' %s.\n", module->name,
++			module_minit_result == SUCCESS ? "completed" : "FAILED");
++		fflush(stdout);
++		if (module_minit_result==FAILURE) {
+@@ -2469,0 +2493,3 @@
++	} else {
++		printf("MicroPHP: MINIT: module '%s' has no MINIT, skipping.\n", module->name);
++		fflush(stdout);

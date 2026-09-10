@@ -843,6 +843,52 @@
   membership; `sudo` was used for the bounded capture instead, with no
   group/permission change applied) are recorded for whoever performs the
   next flash. See `reviews/046-pico-runtime-startup-audit.md`.
+- Stage 47: an independent review
+  (`reviews/047-codex-review-runtime-instrumentation.md`) accepted the
+  Stage 46 markers and reported flashing the instrumented firmware to
+  the same positively identified Pico 2 W. The captured serial
+  transcript reached `MINIT: sapi_activate done.`, `MINIT: zend_startup
+  (engine core) done.`, and `MINIT: php_init_config (ini) done.`, then
+  stopped with no later marker and no reboot loop — proving signal/SAPI
+  startup, the Zend engine core, and php.ini suppression all complete,
+  and localizing the hang to somewhere inside `zend_startup_modules()`
+  (which runs every registered extension's MINIT in turn), before it
+  returns. Directed instrumenting the one common function every
+  extension's MINIT passes through, rather than patching `ext/date`,
+  `ext/pcre`, `ext/hash`, `ext/json`, `ext/random`, `ext/reflection`,
+  `ext/spl`, `ext/standard`, and `ext/uri` separately.
+- Stage 48 read `Zend/zend_API.c`'s `zend_startup_modules()`/
+  `zend_startup_module_ex()` directly and confirmed this PHP 8.5 tree's
+  dependency check does **not** recursively call
+  `zend_startup_module_ex()` on a module's dependencies (unlike some
+  historical PHP versions) — it only verifies
+  `zend_sort_modules()`'s prior topological reordering already started
+  them, so the one call site every module's real MINIT work passes
+  through is exactly `module->module_startup_func(module->type,
+  module->module_number)`. Added a twentieth patch,
+  `patches/020-module-minit-phase-markers.patch`: a flushed marker
+  naming the module immediately before that call, and the same module
+  name plus `completed`/`FAILED` immediately after it returns, with
+  control flow (the `FAILURE` check, the `zend_error_noreturn()` call,
+  and the `EG(current_module)` reset) byte-for-byte unchanged — only the
+  call's return value is now captured into a local first so it can be
+  printed. Modules with no `module_startup_func` at all now also print a
+  `has no MINIT, skipping` line, so the transcript accounts for every
+  module in registration order. Rebuilt from a clean pipeline: all
+  twenty patches apply, `libphp.a` builds with zero new warnings, the
+  firmware links, all four outputs regenerate, zero unresolved symbols
+  remain, and FLASH/RAM headroom is essentially unchanged (64.3%/20.0%
+  used). Recorded the instrumented UF2's SHA-256
+  (`b4298e5d01cb51a5f3f860c93e58104075ea59464bfed4d929a440bb4c201e18`)
+  for the next flash-and-capture cycle, following this project's
+  established two-role pattern for hardware stages (this session
+  prepares and verifies the build; the reviewer, who has physical
+  access, flashes and reports the transcript in the next review — as
+  happened between Stage 46 and reviews/047). A fresh, independent
+  `sudo` serial capture confirmed the currently-connected board is still
+  running the prior (Stage 46) firmware, parked exactly where
+  reviews/047's own transcript left it. See
+  `reviews/048-module-minit-localization.md`.
 - Configure success is not compilation, linking, or execution success,
   but **PHP now compiles, links as a library, AND links into a complete
   Pico firmware image** — the first time in this project's history that
@@ -869,15 +915,14 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W (Stage 45). PHP initialization is not yet verified: the one hardware
-  observation so far shows the board enters `php_embed_init()` and does
-  not print anything further, not yet distinguished between a hang,
-  silent fault, bailout, or allocator exhaustion (Stage 46 narrowed the
-  candidate internal steps and disabled php.ini discovery, but the
-  resulting instrumented firmware has not yet been flashed or observed).
-  Source execution and a validated device interaction model remain
-  unverified.
-- 19 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  W twice (Stages 45 and 47). PHP initialization is narrowed but not yet
+  complete: signal/SAPI startup, the Zend engine core, and php.ini
+  suppression are all confirmed to complete on real hardware; the
+  remaining unknown is which registered extension's MINIT (inside
+  `zend_startup_modules()`) does not return, now individually
+  instrumented (Stage 48) but not yet observed on hardware. Source
+  execution and a validated device interaction model remain unverified.
+- 20 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -895,7 +940,8 @@
   `patches/016-disable-fibers.patch`,
   `patches/017-exclude-lexbor.patch`,
   `patches/018-exclude-external-process.patch`,
-  `patches/019-embed-startup-phase-markers.patch` (temporary runtime
+  `patches/019-embed-startup-phase-markers.patch`,
+  `patches/020-module-minit-phase-markers.patch` (both temporary runtime
   diagnostic instrumentation, intended for removal once startup is
   validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.

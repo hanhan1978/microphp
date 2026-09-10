@@ -18,3 +18,4 @@
 017-exclude-lexbor.patch
 018-exclude-external-process.patch
 019-embed-startup-phase-markers.patch
+020-module-minit-phase-markers.patch
