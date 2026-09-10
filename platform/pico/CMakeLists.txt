@@ -38,10 +38,15 @@ set(MICROPHP_PHP_LIB "${MICROPHP_PHP_SRC_DIR}/.libs/libphp.a")
 # panic to somewhere inside Core's MINIT; this wraps _sbrk() -- the one
 # lower-level primitive not already claimed by pico_malloc's own
 # malloc/calloc/realloc/free wraps -- to report heap state between
-# Core's registration substeps). Remove once the responsible substep is
+# Core's registration substeps; reviews/054/Stage 55 extended its use
+# to cover every pre-Core php_module_startup() phase and each internal
+# extension's registration cost individually, once reviews/054's
+# hardware evidence showed most heap consumption happens before Core's
+# MINIT is even reached). Remove once the responsible substep is
 # identified and fixed. See
-# reviews/049-codex-review-module-minit-localization.md and
-# reviews/050-core-minit-heap-localization.md.
+# reviews/049-codex-review-module-minit-localization.md,
+# reviews/050-core-minit-heap-localization.md, and
+# reviews/055-pre-core-heap-accounting.md.
 add_executable(microphp main_php.c posix_shims.c heap_probe.c)
 target_include_directories(microphp PRIVATE
     "${MICROPHP_PHP_SRC_DIR}"
@@ -79,19 +84,28 @@ target_compile_definitions(microphp PRIVATE
 # below) could not do: execution never returns to print its own
 # post-failure static counters once pico_malloc panics.
 # PICO_DEBUG_MALLOC_LOW_WATER additionally makes a *successful*
-# allocation whose end address crosses into the last 32 KB below
-# __StackLimit (0x20080000 on this board -- see the FLASH/RAM addresses
-# recorded since reviews/044) print too, covering the "non-null but
-# crosses __StackLimit" panic path check_alloc() also has. It does not
-# gate the failure branch above, so the critical failure-path visibility
-# is unconditional; this threshold only trades some verbosity in the
-# final approach to exhaustion for visibility into that second panic
-# path, and may need retuning once real transcripts are seen. See
-# reviews/051-codex-review-core-minit-heap-telemetry.md and
-# reviews/052-core-minit-malloc-debug-telemetry.md.
+# allocation whose end address crosses this threshold print too,
+# covering the "non-null but crosses __StackLimit" panic path
+# check_alloc() also has -- it does not gate the failure branch above,
+# so the critical failure-path visibility is unconditional regardless of
+# this value. reviews/054's captured hardware transcript showed the
+# heap already operating within a few tens of KB of __StackLimit
+# (0x20080000 on this board) from very early in startup, so the
+# previous 32 KB-below threshold (reviews/052) printed a very large
+# number of ordinary successful allocations throughout Core's
+# registration -- exactly the "obscures the coarse phase results"
+# problem reviews/054 asks to avoid now that Stage 55 adds coarser
+# pre-Core phase/module checkpoints of its own. Raised to exactly
+# __StackLimit itself: the success-branch print (`rc + size >
+# LOW_WATER`) now fires only when an allocation's end address reaches or
+# exceeds __StackLimit -- i.e. only when it is on the verge of (or past)
+# the same boundary check_alloc()'s own second panic condition checks --
+# eliminating ordinary-allocation noise while still catching that panic
+# path precisely. See reviews/054-codex-review-hardware-core-oom.md and
+# reviews/055-pre-core-heap-accounting.md.
 target_compile_definitions(microphp PRIVATE
     PICO_DEBUG_MALLOC=1
-    PICO_DEBUG_MALLOC_LOW_WATER=0x20078000
+    PICO_DEBUG_MALLOC_LOW_WATER=0x20080000
 )
 # --gc-sections discards unreachable code/data sections at link time; it is
 # effective here only because build/php-src's own CFLAGS (scripts/build.sh)

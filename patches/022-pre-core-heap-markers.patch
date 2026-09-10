@@ -1,0 +1,91 @@
+Subject: Add pre-Core heap checkpoints and per-extension registration telemetry
+
+reviews/054 accepted Stage 052's hardware verification and reported the
+captured transcript: cumulative heap exhaustion during
+zend_register_default_exception(), ending with an ordinary 88-byte
+malloc failing. But the transcript also showed 392,796 bytes already
+consumed by the time Core's MINIT begins, leaving only 28,672 bytes for
+all nine of Core's registration calls -- narrowing only within exception
+registration will not make startup fit. The review directed
+quantifying that pre-Core consumption: add coarse heap checkpoints
+throughout main/main.c's php_module_startup() (before/after
+zend_startup(), after main-symbol/binary init, after ini-entry
+registration, after stream-wrapper/auto-global/content-type init,
+before/after php_register_internal_extensions_func(), before
+zend_startup_modules()), and instrument internal module *registration*
+(not just MINIT) so each of date/pcre/hash/json/random/reflection/
+standard/spl/uri's registration cost is reported individually.
+
+Reading main/main.c found the internal-extension registration path is:
+php_register_internal_extensions_func() (a function pointer, set to
+main/internal_functions.c's generated php_register_internal_extensions())
+-> php_register_extensions(php_builtin_extensions, EXTCOUNT) ->
+zend_register_internal_module() once per entry. php_register_extensions()
+itself, not the generated file, is the one common function every
+internal extension's registration passes through (main/internal_functions.c
+is auto-generated from main/internal_functions.c.in at configure time and
+deliberately left untouched, matching this project's established
+convention of not patching generated files when the same effect is
+reachable from a real, non-generated source file).
+
+This patch adds a call to platform/pico/heap_probe.c's existing
+microphp_heap_report() (declared here via an extern, matching the
+existing declaration convention in Zend/zend_default_classes.c and
+Zend/zend_builtin_functions.c since patches/021) at each of the seven
+requested php_module_startup() checkpoints, and wraps
+php_register_extensions()'s existing loop with a before/after report
+naming each module (via (*ptr)->name, formatted into a small stack
+buffer with snprintf -- no heap allocation, consistent with every other
+checkpoint's non-allocating design) without changing its control flow,
+return value, or iteration order in any way.
+
+This is temporary diagnostic instrumentation for runtime validation, not
+a permanent feature -- labeled as such, alongside patches/019, 020, and
+021's existing markers, which remain active for this diagnostic run.
+
+--- a/main/main.c
++++ b/main/main.c
+@@ -2119,0 +2120,15 @@
++
++/* MicroPHP: temporary pre-Core heap telemetry (reviews/054's captured
++ * hardware transcript found 392,796 bytes already consumed by the time
++ * Core's MINIT begins, leaving only 28,672 bytes for all of Core's
++ * class registrations -- this instruments the one common function
++ * every internal-extension registration (not MINIT; the metadata/
++ * function-table registration that runs before any MINIT does) passes
++ * through, so a single firmware run reports each of date/pcre/hash/
++ * json/random/reflection/standard/spl/uri's registration cost
++ * individually. Declared here since no header is shared between
++ * php-src and the platform layer; defined in platform/pico/heap_probe.c.
++ * Remove once the pre-Core heap consumption is fully accounted for. See
++ * reviews/054-codex-review-hardware-core-oom.md and
++ * reviews/055-pre-core-heap-accounting.md. */
++extern void microphp_heap_report(const char *phase);
+@@ -2127,0 +2143,6 @@
++			char microphp_phase_buf[96];
++
++			snprintf(microphp_phase_buf, sizeof(microphp_phase_buf),
++				"register_extensions: before %s", (*ptr)->name);
++			microphp_heap_report(microphp_phase_buf);
++
+@@ -2130,0 +2152,4 @@
++
++			snprintf(microphp_phase_buf, sizeof(microphp_phase_buf),
++				"register_extensions: after %s", (*ptr)->name);
++			microphp_heap_report(microphp_phase_buf);
+@@ -2256,0 +2282 @@
++	microphp_heap_report("php_module_startup: before zend_startup");
+@@ -2259,0 +2286 @@
++	microphp_heap_report("php_module_startup: after zend_startup");
+@@ -2292,0 +2320 @@
++	microphp_heap_report("php_module_startup: after main-symbol/binary init");
+@@ -2307,0 +2336 @@
++	microphp_heap_report("php_module_startup: after ini-entry registration");
+@@ -2341,0 +2371 @@
++	microphp_heap_report("php_module_startup: after stream-wrapper/auto-global/content-type init");
+@@ -2346,0 +2377 @@
++	microphp_heap_report("php_module_startup: before php_register_internal_extensions_func");
+@@ -2350,0 +2382 @@
++	microphp_heap_report("php_module_startup: after php_register_internal_extensions_func");
+@@ -2364,0 +2397 @@
++	microphp_heap_report("php_module_startup: before zend_startup_modules");

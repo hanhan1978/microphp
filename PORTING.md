@@ -979,6 +979,55 @@
   and the exact flash-and-capture steps for the next hardware
   verification cycle. See
   `reviews/052-core-minit-malloc-debug-telemetry.md`.
+- Stage 53/54: two independent reviews
+  (`reviews/053-codex-review-malloc-debug-telemetry.md`,
+  `reviews/054-codex-review-hardware-core-oom.md`) accepted Stage 52's
+  malloc-debug telemetry for hardware flashing, then reported the
+  captured transcript: cumulative heap exhaustion during
+  `zend_register_default_exception()`, ending with an ordinary 88-byte
+  `malloc` failing after hundreds of small successful allocations — not
+  a single oversized request. Critically, the same transcript showed
+  **392,796 bytes were already consumed by the time
+  `zend_register_default_classes()` began**, leaving only 28,672 bytes
+  for all nine of Core's registration calls. Narrowing further within
+  exception registration alone would not make startup fit; directed
+  quantifying the pre-Core consumption instead, via coarse checkpoints
+  throughout `php_module_startup()` and per-extension registration
+  (not MINIT) telemetry.
+- Stage 55 found the internal-extension registration path is
+  `php_register_internal_extensions_func` (a function pointer) →
+  `main/internal_functions.c`'s generated `php_register_internal_extensions()`
+  → `php_register_extensions(php_builtin_extensions, EXTCOUNT)` →
+  `zend_register_internal_module()` once per entry — and, rather than
+  patch the auto-generated `internal_functions.c` (or its tracked
+  `.in` template), instrumented `php_register_extensions()` itself
+  (`main/main.c`, already home to prior phase markers), the one common
+  function every internal extension's *registration* (metadata/
+  function-table setup, distinct from and prior to that module's own
+  MINIT) passes through regardless of caller. Added a twenty-second
+  patch, `patches/022-pre-core-heap-markers.patch`: a before/after heap
+  report naming each of `date`/`pcre`/`hash`/`json`/`random`/
+  `reflection`/`standard`/`spl`/`uri` individually, plus seven coarse
+  `php_module_startup()` checkpoints (before/after `zend_startup()`,
+  after main-symbol/binary init, after ini-entry registration, after
+  stream-wrapper/auto-global/content-type init, before/after
+  `php_register_internal_extensions_func()`, before
+  `zend_startup_modules()`). Raised
+  `platform/pico/CMakeLists.txt`'s `PICO_DEBUG_MALLOC_LOW_WATER` from
+  32 KB below `__StackLimit` to `__StackLimit` itself, since the heap
+  was already shown operating within a few tens of KB of that boundary
+  from early in startup — the previous threshold printed almost every
+  successful allocation throughout Core's registration, which would
+  have buried these new coarse checkpoints in noise; the unconditional
+  failure-path print is unaffected by this change. Rebuilt from a clean
+  pipeline: all twenty-two patches apply, `main/main.c` compiles with
+  zero new warnings, the firmware links, all four outputs regenerate,
+  zero unresolved symbols remain, and FLASH/RAM headroom is essentially
+  unchanged (64.3%/20.0% used). Recorded the instrumented UF2's SHA-256
+  (`e2adf5f317f69f8cddf8125a9f86cb2bcd0f465ee2e0bdc2bd8aa89493a3e210`)
+  and the exact flash-and-capture steps for the next hardware
+  verification cycle. See
+  `reviews/055-pre-core-heap-accounting.md`.
 - Configure success is not compilation, linking, or execution success,
   but **PHP now compiles, links as a library, AND links into a complete
   Pico firmware image** — the first time in this project's history that
@@ -1005,19 +1054,21 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W three times (Stages 45, 47, and 49). PHP initialization is narrowed
-  to a specific cause but not yet resolved: signal/SAPI startup, the
-  Zend engine core, and php.ini suppression are all confirmed to
-  complete on real hardware; the `Core` extension's MINIT is confirmed
-  to be the one that never returns, with the Pico SDK's allocator
-  panicking with "Out of memory" during it. Which of Core's ten
-  registration calls is responsible, and whether the cause is cumulative
-  heap exhaustion or a single oversized allocation, is now individually
-  instrumented (Stage 50, refined in Stage 52 to also surface the
-  failing allocation's kind and requested size via the Pico SDK's own
-  `PICO_DEBUG_MALLOC` path) but not yet observed on hardware. Source
-  execution and a validated device interaction model remain unverified.
-- 21 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  W four times (Stages 45, 47, 49, and the Stage 52 build verified in
+  Stage 53/54). PHP initialization's blocking cause is now fully
+  diagnosed on real hardware: signal/SAPI startup, the Zend engine core,
+  and php.ini suppression all complete; the `Core` extension's MINIT is
+  confirmed to be the one that never returns, specifically during
+  `zend_register_default_exception()`, which fails an ordinary 88-byte
+  allocation after cumulatively exhausting the heap (not a single
+  oversized request) — but only 28,672 bytes remained for all of Core's
+  registrations by that point, because 392,796 bytes were already
+  consumed earlier in `php_module_startup()`. Quantifying exactly where
+  that earlier consumption happens (per pre-Core phase and per internal
+  extension's registration) is now individually instrumented (Stage 55)
+  but not yet observed on hardware. Source execution and a validated
+  device interaction model remain unverified.
+- 22 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1037,9 +1088,10 @@
   `patches/018-exclude-external-process.patch`,
   `patches/019-embed-startup-phase-markers.patch`,
   `patches/020-module-minit-phase-markers.patch`,
-  `patches/021-core-minit-heap-markers.patch` (all three temporary
-  runtime diagnostic instrumentation, intended for removal once startup
-  is validated). No optional PHP features are promised yet.
+  `patches/021-core-minit-heap-markers.patch`,
+  `patches/022-pre-core-heap-markers.patch` (all four temporary runtime
+  diagnostic instrumentation, intended for removal once startup is
+  validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

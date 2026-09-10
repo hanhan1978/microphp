@@ -20,3 +20,4 @@
 019-embed-startup-phase-markers.patch
 020-module-minit-phase-markers.patch
 021-core-minit-heap-markers.patch
+022-pre-core-heap-markers.patch
