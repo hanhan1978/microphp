@@ -1,0 +1,105 @@
+Subject: Split the ini registration interval and add a reversible standard-skip diagnostic
+
+reviews/057 accepted Stage 55's pre-Core heap accounting and reported
+the hardware measurement table: the 392,796-byte pre-Core high-water
+mark reconciles exactly across checkpoints, with three dominant
+intervals -- zend_startup() (151,552 bytes), the bundled "config and
+ini-entry registration" step (147,456 bytes, including one single
+69,632-byte _sbrk request whose origin among php_init_config()/
+zend_register_ini_entries_ex()/zend_register_standard_ini_entries()
+could not be attributed), and internal extension registration
+culminating in standard (86,016 bytes; date/pcre/hash/json/random/
+reflection/spl/uri each showed a zero _sbrk delta). The review directed
+splitting the ini interval into three independently measured
+checkpoints, and building an A/B diagnostic to measure how much heap
+ext/standard's function-table registration specifically costs, without
+implementing any permanent exclusion in this evidence-collection stage.
+
+This patch, all within main/main.c (already home to every prior phase
+marker):
+
+- Adds two more microphp_heap_report() checkpoints splitting the
+  previously single "after ini-entry registration" report into three:
+  immediately after php_init_config(), immediately after
+  zend_register_ini_entries_ex() (PHP core's own ~85-entry ini table),
+  and immediately after zend_register_standard_ini_entries() (Zend's own
+  ini table) -- the existing checkpoint's phase name is also renamed to
+  match this split for clarity.
+- Adds a new, OFF-BY-DEFAULT diagnostic experiment,
+  MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS: when this compile-time macro is
+  defined, php_register_extensions()'s loop NULLs the "standard" module
+  entry's `functions` pointer immediately before registering it.
+  Zend/zend_API.c's zend_register_module_ex() already skips
+  zend_register_functions() entirely when module->functions is NULL, so
+  this is a real, complete skip of ext/standard's ~700-entry function
+  table registration, not a partial or fake one -- while the module
+  itself, its MINIT/RINIT lifecycle, and its internal C APIs remain
+  fully registered and callable by core PHP code. This is diagnostic
+  measurement only, per the review's explicit framing ("registration
+  without standard as a diagnostic only") -- not a proposed final
+  configuration, since removing all of ext/standard's PHP-visible
+  functions would break real scripts.
+
+scripts/build.sh gains an optional, empty-by-default
+MICROPHP_DIAG_CFLAGS environment-variable hook in its prepare-php
+stage's CFLAGS assembly, so the diagnostic macro above (or a future one)
+can be enabled for one build without changing the script's own default
+behavior at all when unset.
+
+Both additions are temporary, reversible, off-by-default diagnostic
+instrumentation for this investigation -- labeled as such, alongside
+patches/019-022's existing markers, which remain active for this
+diagnostic run.
+
+--- a/main/main.c
++++ b/main/main.c
+@@ -2135,0 +2136,28 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS
++/* MicroPHP: temporary, target-only, OFF-BY-DEFAULT diagnostic
++ * experiment (reviews/057 item 4: "registration without standard as a
++ * diagnostic only"). Enabled only via
++ * MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS=1"
++ * passed to scripts/build.sh's prepare-php stage -- never on by
++ * default, and not a proposed final design (ext/standard's function
++ * table is required for real PHP scripts; this measures recoverable
++ * heap only). zend_register_module_ex() (Zend/zend_API.c) already
++ * skips zend_register_functions() entirely when module->functions is
++ * NULL (`if (module->functions && zend_register_functions(...))`), so
++ * NULLing it here is a real, complete skip, not a partial/fake one.
++ * This mutates ext/standard/basic_functions.c's single static
++ * zend_module_entry in place (zend_register_module_ex() registers the
++ * pointer itself into module_registry, not a copy) -- harmless for a
++ * one-shot diagnostic boot that is not expected to reach a state where
++ * the original value is needed back. Remove once the pre-Core
++ * accounting investigation concludes. See
++ * reviews/057-codex-review-pre-core-hardware-accounting.md and
++ * reviews/058-ini-and-standard-ab-experiments.md. */
++static void microphp_diag_maybe_skip_standard_functions(zend_module_entry *module)
++{
++	if (strcmp(module->name, "standard") == 0) {
++		module->functions = NULL;
++	}
++}
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS */
++
+@@ -2144,0 +2173,4 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS
++			microphp_diag_maybe_skip_standard_functions(*ptr);
++#endif
++
+@@ -2328,0 +2361,10 @@
++	/* MicroPHP: reviews/057's hardware transcript bundled
++	 * php_init_config()/zend_register_ini_entries_ex()/
++	 * zend_register_standard_ini_entries() into one 147,456-byte
++	 * "config and ini-entry registration" interval, including one
++	 * single 69,632-byte _sbrk request whose origin among the three
++	 * could not be attributed. Split into three checkpoints so the
++	 * next transcript attributes it precisely. See
++	 * reviews/057-codex-review-pre-core-hardware-accounting.md and
++	 * reviews/058-ini-and-standard-ab-experiments.md. */
++	microphp_heap_report("php_module_startup: after php_init_config");
+@@ -2332,0 +2375 @@
++	microphp_heap_report("php_module_startup: after zend_register_ini_entries_ex (core ini)");
+@@ -2336 +2379 @@
+-	microphp_heap_report("php_module_startup: after ini-entry registration");
++	microphp_heap_report("php_module_startup: after zend_register_standard_ini_entries (zend ini)");

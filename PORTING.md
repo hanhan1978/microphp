@@ -1028,6 +1028,52 @@
   and the exact flash-and-capture steps for the next hardware
   verification cycle. See
   `reviews/055-pre-core-heap-accounting.md`.
+- Stage 56/57: two independent reviews
+  (`reviews/056-codex-review-pre-core-heap-accounting.md`,
+  `reviews/057-codex-review-pre-core-hardware-accounting.md`) accepted
+  Stage 55's instrumentation for hardware flashing, then reported the
+  captured measurement table: the 392,796-byte pre-Core high-water mark
+  reconciled exactly across checkpoints, with three dominant growth
+  intervals — `zend_startup()` (151,552 bytes), a bundled "config and
+  ini-entry registration" interval (147,456 bytes, including one single
+  69,632-byte `_sbrk` request whose origin among its three sub-calls
+  could not be attributed), and internal extension registration
+  culminating in `standard` (86,016 bytes; every other extension showed
+  a zero `_sbrk` delta, which the review cautioned does not prove zero
+  cost). Directed splitting the ini interval into independently measured
+  checkpoints and building an explicit A/B experiment to measure
+  `ext/standard`'s recoverable heap, without implementing any exclusion
+  yet.
+- Stage 58 split the bundled ini interval into three checkpoints
+  (`main/main.c`, after `php_init_config()`, after
+  `zend_register_ini_entries_ex()`, after
+  `zend_register_standard_ini_entries()`) and added a reversible,
+  off-by-default diagnostic (`MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS`,
+  enabled via a new empty-by-default `MICROPHP_DIAG_CFLAGS` hook in
+  `scripts/build.sh`) that skips `ext/standard`'s ~700-entry
+  function-table registration entirely via
+  `Zend/zend_API.c`'s existing `if (module->functions && ...)` guard —
+  confirmed a real, complete skip, not partial. Confirmed via direct
+  source inspection that both `strtoupper()` and `count()` (the current
+  test script's two non-trivial checks) are implemented in
+  `ext/standard`, and that eighteen core files (`Zend/zend_system_id.c`;
+  `main/main.c`, `main/fopen_wrappers.c`, `main/network.c`,
+  `main/output.c`, `main/php_ini.c`, `main/php_variables.c`,
+  `main/snprintf.c`, `main/spprintf.c`; every file in `main/streams/`)
+  depend on `ext/standard`'s internal C APIs directly by symbol name —
+  unaffected by this diagnostic, since C calls never go through the PHP
+  function table the diagnostic skips. Added a twenty-third patch,
+  `patches/023-ini-split-and-standard-diag.patch`. Rebuilt both the
+  normal (diagnostic-off) baseline and the diagnostic-enabled candidate
+  from a clean pipeline: all twenty-three patches apply, both variants
+  compile with zero new warnings, link with zero unresolved symbols, and
+  show no FLASH/RAM overflow. Recorded the diagnostic candidate UF2's
+  SHA-256
+  (`b89e67521568a8d761d2d17b82c5fc48a4d6c1b0d3be1db3a42056e2cbbf7fef`)
+  and the exact flash-and-capture steps for the next hardware
+  verification cycle — per reviews/057's own guidance, only this one
+  candidate is prepared for flashing, no exclusion is implemented yet.
+  See `reviews/058-ini-and-standard-ab-experiments.md`.
 - Configure success is not compilation, linking, or execution success,
   but **PHP now compiles, links as a library, AND links into a complete
   Pico firmware image** — the first time in this project's history that
@@ -1054,21 +1100,26 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W four times (Stages 45, 47, 49, and the Stage 52 build verified in
-  Stage 53/54). PHP initialization's blocking cause is now fully
-  diagnosed on real hardware: signal/SAPI startup, the Zend engine core,
-  and php.ini suppression all complete; the `Core` extension's MINIT is
+  W five times (Stages 45, 47, 49, the Stage 52 build verified in Stage
+  53/54, and the Stage 55 build verified in Stage 56/57). PHP
+  initialization's blocking cause is now fully diagnosed and quantified
+  on real hardware: signal/SAPI startup, the Zend engine core, and
+  php.ini suppression all complete; the `Core` extension's MINIT is
   confirmed to be the one that never returns, specifically during
   `zend_register_default_exception()`, which fails an ordinary 88-byte
   allocation after cumulatively exhausting the heap (not a single
   oversized request) — but only 28,672 bytes remained for all of Core's
   registrations by that point, because 392,796 bytes were already
-  consumed earlier in `php_module_startup()`. Quantifying exactly where
-  that earlier consumption happens (per pre-Core phase and per internal
-  extension's registration) is now individually instrumented (Stage 55)
-  but not yet observed on hardware. Source execution and a validated
-  device interaction model remain unverified.
-- 22 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  consumed earlier in `php_module_startup()`, measured and reconciled
+  exactly across three dominant intervals: `zend_startup()` (151,552
+  bytes), config/ini-entry registration (147,456 bytes), and internal
+  extension registration culminating in `standard` (86,016 bytes). An
+  explicit, reversible A/B diagnostic to measure `standard`'s
+  recoverable heap in isolation, and a further split of the ini interval
+  into its three sub-calls, are now instrumented (Stage 58) but not yet
+  observed on hardware. Source execution and a validated device
+  interaction model remain unverified.
+- 23 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1089,9 +1140,10 @@
   `patches/019-embed-startup-phase-markers.patch`,
   `patches/020-module-minit-phase-markers.patch`,
   `patches/021-core-minit-heap-markers.patch`,
-  `patches/022-pre-core-heap-markers.patch` (all four temporary runtime
-  diagnostic instrumentation, intended for removal once startup is
-  validated). No optional PHP features are promised yet.
+  `patches/022-pre-core-heap-markers.patch`,
+  `patches/023-ini-split-and-standard-diag.patch` (all five temporary
+  runtime diagnostic instrumentation, intended for removal once startup
+  is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

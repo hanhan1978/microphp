@@ -33,7 +33,16 @@ case "$stage" in
         # with no section splitting -- see
         # reviews/037-codex-review-fiber-exclusion.md and
         # reviews/038-link-reachability-baseline.md.
-        export CFLAGS="$isa_flags -Os -ffunction-sections -fdata-sections"
+        # MICROPHP_DIAG_CFLAGS: an optional, empty-by-default hook for
+        # temporary, reversible pre-Core heap diagnostic experiments
+        # (e.g. MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS=1"
+        # to measure ext/standard's function-table registration cost --
+        # see main/main.c's matching #ifdef). Unset or empty reproduces
+        # the normal build exactly; never set by this script itself. See
+        # reviews/057-codex-review-pre-core-hardware-accounting.md and
+        # reviews/058-ini-and-standard-ab-experiments.md.
+        : "${MICROPHP_DIAG_CFLAGS:=}"
+        export CFLAGS="$isa_flags -Os -ffunction-sections -fdata-sections $MICROPHP_DIAG_CFLAGS"
         export LDFLAGS="$isa_flags --specs=nosys.specs"
         # No standalone SAPI binary will ever run on Pico; embed a static
         # libphp.a into platform/pico's own C main() instead. See
