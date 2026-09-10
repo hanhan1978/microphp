@@ -1,0 +1,120 @@
+MicroPHP: initializing PHP (embed SAPI)...
+
+MicroPHP: embed_init: signal startup...
+
+MicroPHP: embed_init: signal startup done.
+
+MicroPHP: embed_init: sapi_startup...
+
+MicroPHP: embed_init: sapi_startup done.
+
+MicroPHP: embed_init: MINIT (php_module_startup)...
+
+MicroPHP: MINIT: sapi_activate done.
+
+MicroPHP: HEAP[php_module_startup: before zend_startup]: brk=2001A000 used=3676 remaining_to_stack_limit=417792 sbrk_calls=2 sbrk_fails=0 last_sbrk_incr=3596 last_sbrk_result=200191F4
+
+MicroPHP: MINIT: zend_startup (engine core) done.
+
+MicroPHP: HEAP[php_module_startup: after zend_startup]: brk=2003F000 used=155228 remaining_to_stack_limit=266240 sbrk_calls=14 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2003E000
+
+MicroPHP: HEAP[php_module_startup: after main-symbol/binary init]: brk=20040000 used=159324 remaining_to_stack_limit=262144 sbrk_calls=15 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2003F000
+
+MicroPHP: MINIT: php_init_config (ini) done.
+
+MicroPHP: HEAP[php_module_startup: after php_init_config]: brk=20040000 used=159324 remaining_to_stack_limit=262144 sbrk_calls=15 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2003F000
+
+MicroPHP: HEAP[php_module_startup: after zend_register_ini_entries_ex (core ini)]: brk=20053000 used=237148 remaining_to_stack_limit=184320 sbrk_calls=17 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20042000
+
+MicroPHP: HEAP[php_module_startup: after zend_register_standard_ini_entries (zend ini)]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[php_module_startup: after stream-wrapper/auto-global/content-type init]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[php_module_startup: before php_register_internal_extensions_func]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before date]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after date]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before pcre]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after pcre]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before hash]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after hash]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before json]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after json]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before random]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after random]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before Reflection]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after Reflection]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before standard]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after standard]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before SPL]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after SPL]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: before uri]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[register_extensions: after uri]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[php_module_startup: after php_register_internal_extensions_func]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[php_module_startup: before zend_startup_modules]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: MINIT: module 'Core' starting...
+
+MicroPHP: HEAP[before zend_register_default_classes]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[before zend_register_interfaces]: brk=20064000 used=306780 remaining_to_stack_limit=114688 sbrk_calls=18 sbrk_fails=0 last_sbrk_incr=69632 last_sbrk_result=20053000
+
+MicroPHP: HEAP[after zend_register_interfaces]: brk=20067000 used=319068 remaining_to_stack_limit=102400 sbrk_calls=21 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20066000
+
+MicroPHP: HEAP[before zend_register_default_exception]: brk=20067000 used=319068 remaining_to_stack_limit=102400 sbrk_calls=21 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20066000
+
+MicroPHP: HEAP[after zend_register_default_exception]: brk=2006F000 used=351836 remaining_to_stack_limit=69632 sbrk_calls=29 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2006E000
+
+MicroPHP: HEAP[before zend_register_iterator_wrapper]: brk=2006F000 used=351836 remaining_to_stack_limit=69632 sbrk_calls=29 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2006E000
+
+MicroPHP: HEAP[after zend_register_iterator_wrapper]: brk=2006F000 used=351836 remaining_to_stack_limit=69632 sbrk_calls=29 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2006E000
+
+MicroPHP: HEAP[before zend_register_closure_ce]: brk=2006F000 used=351836 remaining_to_stack_limit=69632 sbrk_calls=29 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2006E000
+
+MicroPHP: HEAP[after zend_register_closure_ce]: brk=2006F000 used=351836 remaining_to_stack_limit=69632 sbrk_calls=29 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2006E000
+
+MicroPHP: HEAP[before zend_register_generator_ce]: brk=2006F000 used=351836 remaining_to_stack_limit=69632 sbrk_calls=29 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=2006E000
+
+MicroPHP: HEAP[after zend_register_generator_ce]: brk=20071000 used=360028 remaining_to_stack_limit=61440 sbrk_calls=31 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20070000
+
+MicroPHP: HEAP[before zend_register_weakref_ce]: brk=20071000 used=360028 remaining_to_stack_limit=61440 sbrk_calls=31 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20070000
+
+MicroPHP: HEAP[after zend_register_weakref_ce]: brk=20071000 used=360028 remaining_to_stack_limit=61440 sbrk_calls=31 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20070000
+
+MicroPHP: HEAP[before zend_register_attribute_ce]: brk=20071000 used=360028 remaining_to_stack_limit=61440 sbrk_calls=31 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20070000
+
+MicroPHP: HEAP[after zend_register_attribute_ce]: brk=20074000 used=372316 remaining_to_stack_limit=49152 sbrk_calls=34 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20073000
+
+MicroPHP: HEAP[before zend_register_enum_ce]: brk=20074000 used=372316 remaining_to_stack_limit=49152 sbrk_calls=34 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20073000
+
+MicroPHP: HEAP[after zend_register_enum_ce]: brk=20075000 used=376412 remaining_to_stack_limit=45056 sbrk_calls=35 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20074000
+
+MicroPHP: HEAP[after zend_register_default_classes]: brk=20075000 used=376412 remaining_to_stack_limit=45056 sbrk_calls=35 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20074000
+
+MicroPHP: HEAP[before register_class_stdClass]: brk=20075000 used=376412 remaining_to_stack_limit=45056 sbrk_calls=35 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20074000
+
+MicroPHP: HEAP[after register_class_stdClass]: brk=20075000 used=376412 remaining_to_stack_limit=45056 sbrk_calls=35 sbrk_fails=0 last_sbrk_incr=4096 last_sbrk_result=20074000
+
+MicroPHP: MINIT: module 'Core' completed.
+
+MicroPHP: MINIT: module 'date' starting...
+
