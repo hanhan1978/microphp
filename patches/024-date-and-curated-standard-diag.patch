@@ -1,0 +1,219 @@
+Subject: Add generic MINIT heap reports, date-omission diagnostic, and curated standard functions
+
+reviews/059 accepted Stage 58's ini split and standard-registration A/B
+diagnostic for hardware flashing. reviews/060 reported the captured
+transcript: the ini interval attributes as PHP core ini entries (77,824
+bytes, including a 69,632-byte _sbrk request) plus Zend ini entries
+(another 69,632-byte _sbrk request) -- php_init_config() itself is not
+responsible. With ext/standard's function table skipped, the diagnostic
+recovered exactly 86,016 bytes and 21 fewer _sbrk calls, leaving 114,688
+bytes at Core MINIT entry -- enough for every Core registration
+(interfaces, default exception, iterator wrapper, closure, generator,
+weakref, attribute, enum, stdClass) to complete, ending with 45,056
+bytes free. The transcript then reached "module 'date' starting..."
+with no completion marker: the next runtime boundary is inside date's
+own MINIT. The review directed moving from the all-or-nothing standard
+skip toward a curated, reversible diagnostic set: heap reports around
+every module's MINIT (not only Core's), a reversible date-omission
+diagnostic backed by dependency evidence, and a curated standard
+function table (retaining strtoupper()/count() for the current script)
+replacing the all-functions skip.
+
+This patch touches three php-src files:
+
+- Zend/zend_API.c: adds an extern microphp_heap_report() declaration
+  (matching the convention established since patches/021) and a
+  before/after heap-report pair around the one call site every module's
+  MINIT passes through (already instrumented with plain-text markers
+  since patches/020) -- giving every module (date, pcre, hash, json,
+  random, reflection, standard, spl, uri), not only Core's own
+  registration substeps, the same heap-number visibility.
+- main/main.c: replaces patches/023's MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS
+  (an all-or-nothing runtime mutation, superseded now that its
+  measurement purpose is served) with MICROPHP_DIAG_SKIP_DATE_MODULE, a
+  new off-by-default diagnostic in php_register_extensions()'s existing
+  loop that skips date's entire module registration (not just its
+  function table, since nothing else in this build depends on it).
+  Verified via grep that no retained extension (date/pcre/hash/json/
+  random/reflection/standard/spl/uri) declares
+  ZEND_MOD_REQUIRED("date")/ZEND_MOD_OPTIONAL("date") -- only ext/soap
+  does, and ext/soap is not built here -- and via reading
+  ext/date/php_date.c directly that its PHP_GINIT_FUNCTION(date) only
+  sets three globals to NULL (already their static zero-initialized
+  default with no ctor at all) and that guess_timezone() (reached by
+  php_format_date(), which main/main.c, ext/standard/mail.c, and
+  ext/standard/head.c all call directly by symbol, an always-linked C
+  function regardless of module registration) falls back to the literal
+  "UTC" when DATEG(timezone)/DATEG(default_timezone) are both NULL --
+  exactly the state if date's GINIT/MINIT never run. This call chain is
+  NULL-safe end to end with no crash risk from omitting date's
+  registration.
+- ext/standard/basic_functions.c: adds MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+  a compile-time swap of basic_functions_module's `functions` field to a
+  new two-entry table (count(), strtoupper()) instead of the full
+  ext_functions[] (~700 entries) or NULL. This must live in this
+  translation unit specifically: zif_count/zif_strtoupper's matching
+  arginfo (arginfo_count, and arginfo_strtoupper -- a #define alias for
+  arginfo_base64_encode's identical shape) are declared `static` by the
+  generated basic_functions_arginfo.h's own macros, so they have no
+  external linkage main/main.c could reference the way the old
+  all-or-nothing NULL-out could. ext/standard's module lifecycle
+  (PHP_MINIT(basic)/PHP_RINIT(basic)/etc.) and internal C API remain
+  fully registered and callable either way -- only the PHP-visible
+  function table is curated.
+
+scripts/build.sh's MICROPHP_DIAG_CFLAGS comment is updated to reference
+both new macros in place of the retired one.
+
+All three additions are temporary, reversible, off-by-default diagnostic
+instrumentation -- labeled as such, alongside patches/019-022's existing
+markers, which remain active for this diagnostic run.
+
+--- a/Zend/zend_API.c
++++ b/Zend/zend_API.c
+@@ -2415,0 +2416,6 @@
++
++/* MicroPHP: declared here since no header is shared between php-src and
++ * the platform layer; defined in platform/pico/heap_probe.c. See
++ * Zend/zend_default_classes.c's matching declaration/comment
++ * (patches/021) for the full recursion-safety argument. */
++extern void microphp_heap_report(const char *phase);
+@@ -2479,0 +2486,2 @@
++		char microphp_minit_phase_buf[96];
++
+@@ -2482,0 +2491,11 @@
++		/* MicroPHP: reviews/060's hardware transcript reached "module
++		 * 'date' starting..." with no completion marker, but this
++		 * generic call site had no heap number attached (only Core's
++		 * own registration/MINIT substeps did, since patches/021/022).
++		 * Reporting heap state here for EVERY module's MINIT gives the
++		 * same before/after visibility patches/021 gave Core alone. See
++		 * reviews/060-codex-review-standard-ab-hardware.md and
++		 * reviews/061-date-omission-and-curated-standard.md. */
++		snprintf(microphp_minit_phase_buf, sizeof(microphp_minit_phase_buf),
++			"module MINIT: before %s", module->name);
++		microphp_heap_report(microphp_minit_phase_buf);
+@@ -2486,0 +2506,4 @@
++		snprintf(microphp_minit_phase_buf, sizeof(microphp_minit_phase_buf),
++			"module MINIT: after %s (%s)", module->name,
++			module_minit_result == SUCCESS ? "completed" : "FAILED");
++		microphp_heap_report(microphp_minit_phase_buf);
+
+--- a/main/main.c
++++ b/main/main.c
+@@ -2136,27 +2136,31 @@
+-#ifdef MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS
+-/* MicroPHP: temporary, target-only, OFF-BY-DEFAULT diagnostic
+- * experiment (reviews/057 item 4: "registration without standard as a
+- * diagnostic only"). Enabled only via
+- * MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS=1"
+- * passed to scripts/build.sh's prepare-php stage -- never on by
+- * default, and not a proposed final design (ext/standard's function
+- * table is required for real PHP scripts; this measures recoverable
+- * heap only). zend_register_module_ex() (Zend/zend_API.c) already
+- * skips zend_register_functions() entirely when module->functions is
+- * NULL (`if (module->functions && zend_register_functions(...))`), so
+- * NULLing it here is a real, complete skip, not a partial/fake one.
+- * This mutates ext/standard/basic_functions.c's single static
+- * zend_module_entry in place (zend_register_module_ex() registers the
+- * pointer itself into module_registry, not a copy) -- harmless for a
+- * one-shot diagnostic boot that is not expected to reach a state where
+- * the original value is needed back. Remove once the pre-Core
+- * accounting investigation concludes. See
+- * reviews/057-codex-review-pre-core-hardware-accounting.md and
+- * reviews/058-ini-and-standard-ab-experiments.md. */
+-static void microphp_diag_maybe_skip_standard_functions(zend_module_entry *module)
+-{
+-	if (strcmp(module->name, "standard") == 0) {
+-		module->functions = NULL;
+-	}
+-}
+-#endif /* MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS */
++/* MicroPHP: reviews/058's MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS
++ * all-or-nothing experiment (an earlier revision of this file) proved
++ * ext/standard's function-table registration was the dominant
++ * recoverable pre-Core cost (86,016 bytes on real hardware, per
++ * reviews/060) and, with it skipped, confirmed every Core class
++ * registers successfully. reviews/060 directed replacing that
++ * all-functions skip with a curated function table instead (see
++ * ext/standard/basic_functions.c's matching
++ * MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS, a compile-time swap of
++ * `standard`'s module_entry.functions field -- no runtime mutation in
++ * this file is needed for that anymore). This file's remaining
++ * diagnostic is MICROPHP_DIAG_SKIP_DATE_MODULE (reviews/060 item 3):
++ * the hardware transcript's next boundary after Core completed was
++ * inside `date`'s own MINIT, and the initial product needs no date/time
++ * API. Unlike the standard-functions case, this skips date's *entire*
++ * module registration (not just its function table), since nothing
++ * else in this build depends on it -- confirmed via `grep` for
++ * `ZEND_MOD_REQUIRED("date")`/`ZEND_MOD_OPTIONAL("date")` across every
++ * retained extension (only ext/soap declares such a dependency, and
++ * ext/soap is not built here), and via reading ext/date/php_date.c's
++ * PHP_GINIT_FUNCTION(date) (sets three globals to NULL -- already their
++ * static zero-initialized default with no ctor at all) and
++ * guess_timezone() (falls back to the literal "UTC" when
++ * DATEG(timezone)/DATEG(default_timezone) are both NULL, exactly the
++ * state if date's GINIT/MINIT never run). main/main.c,
++ * ext/standard/mail.c, and ext/standard/head.c all call
++ * php_format_date() directly by symbol (an always-linked C function
++ * regardless of module registration), and that call chain is
++ * NULL-safe end to end. See
++ * reviews/060-codex-review-standard-ab-hardware.md and
++ * reviews/061-date-omission-and-curated-standard.md. */
+@@ -2173,2 +2177,8 @@
+-#ifdef MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS
+-			microphp_diag_maybe_skip_standard_functions(*ptr);
++#ifdef MICROPHP_DIAG_SKIP_DATE_MODULE
++			if (strcmp((*ptr)->name, "date") == 0) {
++				snprintf(microphp_phase_buf, sizeof(microphp_phase_buf),
++					"register_extensions: skipped %s (diagnostic)", (*ptr)->name);
++				microphp_heap_report(microphp_phase_buf);
++				ptr++;
++				continue;
++			}
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -149,0 +150,36 @@
++
++#ifdef MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS
++/* MicroPHP: temporary, target-only, OFF-BY-DEFAULT diagnostic
++ * experiment (reviews/060, replacing reviews/058's all-or-nothing
++ * MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS: "the next proposal retains a
++ * curated standard function set rather than shipping the diagnostic
++ * all-functions skip"). Registers only the specific functions the
++ * current embedded test script (platform/pico/main_php.c) calls --
++ * strtoupper() and count(), both confirmed implemented in this file's
++ * own ext_functions[] table (ext/standard/basic_functions_arginfo.h)
++ * via reviews/058's dependency inventory -- instead of all ~700
++ * entries. zif_count/zif_strtoupper and their arginfo (arginfo_count,
++ * and arginfo_strtoupper -- a #define alias for arginfo_base64_encode's
++ * identical single-string-argument shape) must be referenced from
++ * *this* translation unit specifically: both are declared `static` by
++ * the ZEND_BEGIN_ARG_*() macro family in the generated
++ * basic_functions_arginfo.h included above, so they have no external
++ * linkage main/main.c (or any other file) could reference directly --
++ * this is why the swap happens here, in basic_functions.c's own
++ * basic_functions_module literal below, rather than as a runtime
++ * mutation from main.c the way reviews/058's experiment worked.
++ * ext/standard's module lifecycle (PHP_MINIT(basic)/PHP_RINIT(basic)/
++ * etc., unchanged below) and its internal C API remain fully registered
++ * and callable by core PHP code either way -- only the PHP-visible
++ * function *table* is curated. Not a proposed final function set: real
++ * scripts need more of ext/standard than these two functions; this
++ * measures recoverable heap for a *specific* small script and must be
++ * revisited once real script requirements are known. See
++ * reviews/060-codex-review-standard-ab-hardware.md and
++ * reviews/061-date-omission-and-curated-standard.md. */
++static const zend_function_entry microphp_diag_curated_standard_functions[] = {
++	ZEND_RAW_FENTRY("count", zif_count, arginfo_count, ZEND_ACC_COMPILE_TIME_EVAL, NULL, NULL)
++	ZEND_RAW_FENTRY("strtoupper", zif_strtoupper, arginfo_strtoupper, ZEND_ACC_COMPILE_TIME_EVAL, NULL, NULL)
++	ZEND_FE_END
++};
++#endif /* MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS */
+@@ -155,0 +192,3 @@
++#ifdef MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS
++	microphp_diag_curated_standard_functions,	/* function list (diagnostic, curated) */
++#else
+@@ -156,0 +196 @@
++#endif

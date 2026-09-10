@@ -1074,6 +1074,58 @@
   verification cycle — per reviews/057's own guidance, only this one
   candidate is prepared for flashing, no exclusion is implemented yet.
   See `reviews/058-ini-and-standard-ab-experiments.md`.
+- Stage 59/60: two independent reviews
+  (`reviews/059-codex-review-ini-standard-ab.md`,
+  `reviews/060-codex-review-standard-ab-hardware.md`) accepted Stage 58's
+  ini split and standard A/B diagnostic for hardware flashing, then
+  reported the captured transcript: the ini interval attributes as PHP
+  core ini entries (77,824 bytes, including a 69,632-byte `_sbrk`
+  request) plus Zend ini entries (another 69,632-byte `_sbrk` request);
+  `php_init_config()` itself is not responsible. With `ext/standard`'s
+  function table skipped, the diagnostic recovered exactly 86,016 bytes
+  and 21 fewer `_sbrk` calls, leaving 114,688 bytes at Core MINIT entry —
+  enough for **every** Core registration to complete (ending with 45,056
+  bytes free) — before the transcript reached `MINIT: module 'date'
+  starting...` with no completion marker, the next runtime boundary.
+  Directed heap reports around every module's MINIT (not only Core's),
+  a reversible, dependency-verified date-omission diagnostic, and
+  replacing the all-or-nothing standard skip with a curated function
+  table.
+- Stage 61 verified `date`'s omission is safe by grepping every retained
+  extension for a declared dependency on it (only `ext/soap`, not built
+  here, declares one) and by reading `ext/date/php_date.c` directly:
+  its `PHP_GINIT_FUNCTION(date)` only sets three globals to values they
+  already hold by static zero-initialization, and `guess_timezone()`
+  (reached by `php_format_date()`, which `main/main.c`,
+  `ext/standard/mail.c`, and `ext/standard/head.c` all call directly by
+  symbol regardless of module registration) falls back to the literal
+  `"UTC"` when those globals are `NULL` — exactly the state if `date`'s
+  MINIT never runs. Added a twenty-fourth patch,
+  `patches/024-date-and-curated-standard-diag.patch`: heap reports
+  around the one call site every module's MINIT passes through
+  (`Zend/zend_API.c`); a new `MICROPHP_DIAG_SKIP_DATE_MODULE` diagnostic
+  replacing the retired all-or-nothing standard skip in
+  `main/main.c`'s `php_register_extensions()`; and a curated,
+  two-function diagnostic table (`count()`, `strtoupper()`) swapped into
+  `ext/standard/basic_functions.c`'s own `basic_functions_module`
+  literal at compile time — necessarily located there, not in
+  `main/main.c`, since `zif_count`/`zif_strtoupper`'s matching arginfo
+  tables have `static` (internal) linkage in the generated
+  `basic_functions_arginfo.h`. Unexpectedly, curating the table at
+  compile time (rather than nulling it at runtime, as Stage 58's
+  experiment did) let `--gc-sections` discard `ext/standard`'s ~700
+  now-unreferenced function bodies, recovering 318,368 bytes of
+  **FLASH** as a side benefit beyond the intended heap measurement.
+  Rebuilt both the diagnostics-off baseline and the combined candidate
+  (date omitted + curated standard) from a clean pipeline: all
+  twenty-four patches apply, both variants compile with zero new
+  warnings, link with zero unresolved symbols, and show no FLASH/RAM
+  overflow; the candidate's FLASH usage fell to 56.7% (1,814,908 bytes
+  free). Recorded the candidate UF2's SHA-256
+  (`f99c750abff6603bc41beebefc6acc7fba01446f63be54b92c0c8ae8620caa1e`)
+  and the exact flash-and-capture steps for the next hardware
+  verification cycle. See
+  `reviews/061-date-omission-and-curated-standard.md`.
 - Configure success is not compilation, linking, or execution success,
   but **PHP now compiles, links as a library, AND links into a complete
   Pico firmware image** — the first time in this project's history that
@@ -1100,26 +1152,22 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W five times (Stages 45, 47, 49, the Stage 52 build verified in Stage
-  53/54, and the Stage 55 build verified in Stage 56/57). PHP
-  initialization's blocking cause is now fully diagnosed and quantified
-  on real hardware: signal/SAPI startup, the Zend engine core, and
-  php.ini suppression all complete; the `Core` extension's MINIT is
-  confirmed to be the one that never returns, specifically during
-  `zend_register_default_exception()`, which fails an ordinary 88-byte
-  allocation after cumulatively exhausting the heap (not a single
-  oversized request) — but only 28,672 bytes remained for all of Core's
-  registrations by that point, because 392,796 bytes were already
-  consumed earlier in `php_module_startup()`, measured and reconciled
-  exactly across three dominant intervals: `zend_startup()` (151,552
-  bytes), config/ini-entry registration (147,456 bytes), and internal
-  extension registration culminating in `standard` (86,016 bytes). An
-  explicit, reversible A/B diagnostic to measure `standard`'s
-  recoverable heap in isolation, and a further split of the ini interval
-  into its three sub-calls, are now instrumented (Stage 58) but not yet
-  observed on hardware. Source execution and a validated device
-  interaction model remain unverified.
-- 23 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  W six times (Stages 45, 47, 49, the Stage 52 build verified in Stage
+  53/54, the Stage 55 build verified in Stage 56/57, and the Stage 58
+  build verified in Stage 59/60). The original `Core` MINIT allocator
+  panic is resolved on real hardware: with `ext/standard`'s function
+  table curated down from ~700 entries, **every Core class registration
+  now completes**, moving the boundary to `date`'s own MINIT (the next,
+  not-yet-observed-on-hardware target, now with a dependency-verified,
+  reversible omission diagnostic ready — Stage 61). The pre-Core heap
+  picture is fully reconciled: `zend_startup()` (151,552 bytes),
+  PHP-core plus Zend ini-entry registration (147,456 bytes, split into
+  its two responsible sub-calls), and internal extension registration
+  culminating in `standard` (86,016 bytes, now curated rather than
+  skipped wholesale) account for the full pre-Core high-water mark.
+  Source execution and a validated device interaction model remain
+  unverified.
+- 24 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1141,7 +1189,8 @@
   `patches/020-module-minit-phase-markers.patch`,
   `patches/021-core-minit-heap-markers.patch`,
   `patches/022-pre-core-heap-markers.patch`,
-  `patches/023-ini-split-and-standard-diag.patch` (all five temporary
+  `patches/023-ini-split-and-standard-diag.patch`,
+  `patches/024-date-and-curated-standard-diag.patch` (all six temporary
   runtime diagnostic instrumentation, intended for removal once startup
   is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.

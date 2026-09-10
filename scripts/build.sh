@@ -34,13 +34,14 @@ case "$stage" in
         # reviews/037-codex-review-fiber-exclusion.md and
         # reviews/038-link-reachability-baseline.md.
         # MICROPHP_DIAG_CFLAGS: an optional, empty-by-default hook for
-        # temporary, reversible pre-Core heap diagnostic experiments
-        # (e.g. MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS=1"
-        # to measure ext/standard's function-table registration cost --
-        # see main/main.c's matching #ifdef). Unset or empty reproduces
-        # the normal build exactly; never set by this script itself. See
-        # reviews/057-codex-review-pre-core-hardware-accounting.md and
-        # reviews/058-ini-and-standard-ab-experiments.md.
+        # temporary, reversible pre-Core heap diagnostic experiments, e.g.
+        # MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_DATE_MODULE=1 -DMICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS=1"
+        # (see main/main.c's and ext/standard/basic_functions.c's
+        # matching #ifdefs). Unset or empty reproduces the normal build
+        # exactly; never set by this script itself. See
+        # reviews/057-codex-review-pre-core-hardware-accounting.md,
+        # reviews/058-ini-and-standard-ab-experiments.md, and
+        # reviews/061-date-omission-and-curated-standard.md.
         : "${MICROPHP_DIAG_CFLAGS:=}"
         export CFLAGS="$isa_flags -Os -ffunction-sections -fdata-sections $MICROPHP_DIAG_CFLAGS"
         export LDFLAGS="$isa_flags --specs=nosys.specs"
