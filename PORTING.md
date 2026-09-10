@@ -938,6 +938,47 @@
   verification cycle, following this project's established two-role
   pattern for hardware stages. See
   `reviews/050-core-minit-heap-localization.md`.
+- Stage 51: an independent review
+  (`reviews/051-codex-review-core-minit-heap-telemetry.md`) accepted
+  Stage 50's Core-substep markers and `_sbrk` telemetry as correctly
+  designed and linked, but found a blocking observability gap before
+  hardware acceptance: `__wrap__sbrk()` records a failing call's data
+  into static variables, but `pico_malloc/malloc.c`'s `check_alloc()`
+  panics immediately once the underlying allocator returns `NULL` —
+  execution never returns to print those variables from a later
+  checkpoint. Directed enabling the Pico SDK's own `PICO_DEBUG_MALLOC`
+  path instead of a second malloc wrapper, so the failing allocation's
+  kind and requested byte count print *before* the panic, and directed
+  correcting Stage 50's own review file, which had incorrectly claimed
+  this data would be visible via a later checkpoint.
+- Stage 52 read `pico_malloc/malloc.c`'s debug-print branches (gated
+  only on `PICO_DEBUG_MALLOC` for the failure case, unconditional on any
+  low-water threshold) and `pico_malloc/CMakeLists.txt` (confirming
+  `pico_malloc` is an `INTERFACE` library, so `malloc.c` compiles as
+  part of the `microphp` target itself with `microphp`'s own compile
+  definitions — no SDK vendor file needed changing). Enabled
+  `PICO_DEBUG_MALLOC=1` and `PICO_DEBUG_MALLOC_LOW_WATER=0x20078000`
+  (32 KB below this board's known `__StackLimit` of `0x20080000`) via
+  `platform/pico/CMakeLists.txt` alone — **no `php-src` patch was
+  needed this stage**; Stage 50's `patches/021` markers and
+  `platform/pico/heap_probe.c`'s `_sbrk` telemetry were kept unchanged.
+  Documented why the newly enabled `printf` calls inside
+  `malloc`/`calloc`/`realloc`'s wrappers cannot recurse in this specific
+  boot phase (stdout's buffer is already established by dozens of
+  earlier, successful phase-marker prints; `microphp` does not link
+  `pico_multicore`, so pico_malloc's mutex compiles to a no-op here,
+  removing any deadlock concern). Corrected
+  `reviews/050-core-minit-heap-localization.md`'s incorrect claim about
+  post-failure counter visibility. Rebuilt from a clean pipeline: all
+  twenty-one patches apply, the firmware links, all four outputs
+  regenerate, zero unresolved symbols remain (confirmed
+  `__wrap__sbrk`/`microphp_heap_report` still present in the final ELF
+  alongside `__wrap_malloc`), and FLASH/RAM headroom is essentially
+  unchanged (64.3%/20.0% used). Recorded the new UF2's SHA-256
+  (`c852dfc7d01d275a10f476eea2e943d6cad673fe37c2eb8265694f5b9fcab7ad`)
+  and the exact flash-and-capture steps for the next hardware
+  verification cycle. See
+  `reviews/052-core-minit-malloc-debug-telemetry.md`.
 - Configure success is not compilation, linking, or execution success,
   but **PHP now compiles, links as a library, AND links into a complete
   Pico firmware image** — the first time in this project's history that
@@ -972,7 +1013,9 @@
   panicking with "Out of memory" during it. Which of Core's ten
   registration calls is responsible, and whether the cause is cumulative
   heap exhaustion or a single oversized allocation, is now individually
-  instrumented (Stage 50) but not yet observed on hardware. Source
+  instrumented (Stage 50, refined in Stage 52 to also surface the
+  failing allocation's kind and requested size via the Pico SDK's own
+  `PICO_DEBUG_MALLOC` path) but not yet observed on hardware. Source
   execution and a validated device interaction model remain unverified.
 - 21 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,

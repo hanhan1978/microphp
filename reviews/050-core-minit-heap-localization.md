@@ -18,6 +18,26 @@ and verifies the build; the physical flash-and-capture cycle is the next
 action, performed by whoever has hardware access, exactly as happened
 between Stage 46/reviews/047 and Stage 48/reviews/049.
 
+**Correction (added by Stage 052, per
+`reviews/051-codex-review-core-minit-heap-telemetry.md`):** the "Steps
+needed for hardware verification" section below incorrectly claimed that
+a hardware transcript could show `sbrk_fails`/`last_sbrk_incr`
+incrementing "at the point of failure." This is not achievable with this
+stage's own instrumentation: `__wrap__sbrk()` records the failing
+`_sbrk` call's data into static variables, but `pico_malloc/malloc.c`'s
+`check_alloc()` panics immediately once the underlying allocator returns
+`NULL`, so execution never returns to any of this stage's Core
+registration checkpoints to print those variables — they remain
+recorded but permanently unprinted once the panic fires. The two bullet
+points under "Read the transcript for" that rely on `sbrk_fails`
+incrementing to distinguish a single oversized request from a
+non-null-but-crosses-`__StackLimit` allocation do not hold for the
+failure mode actually observed (reviews/049's transcript). Stage 052
+addresses this gap by enabling the Pico SDK's own `PICO_DEBUG_MALLOC`
+path, which prints the failing `malloc`/`calloc`/`realloc` call's
+requested byte count *before* `check_alloc()` panics — see
+`reviews/052-core-minit-malloc-debug-telemetry.md`.
+
 ## Result
 
 - `patches/021-core-minit-heap-markers.patch` adds an `extern void
@@ -213,16 +233,17 @@ hardware stage) has not yet had this stage's UF2 transferred to it.
      figures across successive checkpoints: a steadily shrinking
      `remaining_to_stack_limit` across many checkpoints indicates
      cumulative exhaustion; a single checkpoint showing `remaining`
-     dropping sharply (or the panic occurring between two checkpoints
-     with `sbrk_fails` incrementing) indicates one large request;
-     `sbrk_fails > 0` with a large `last_sbrk_incr` at the point of
-     failure identifies a single oversized `_sbrk` growth request
-     specifically, distinguishing it from `check_alloc()`'s separate
-     "would cross `__StackLimit`" panic path (which can fire even when
-     `_sbrk` itself never fails, if the returned block's end address
-     exceeds `__StackLimit` — visible as no `sbrk_fails` increment but a
-     `remaining_to_stack_limit` that goes negative or very small right
-     before the panic).
+     dropping sharply just before the panic suggests one large request
+     within that checkpoint interval.
+   - **(Corrected by reviews/051/Stage 052 — see the note above: this
+     bullet, as originally written, is not achievable.)** ~~`sbrk_fails`
+     incrementing at the point of failure, or a large `last_sbrk_incr`,
+     cannot be read from a later checkpoint: `check_alloc()` panics
+     immediately once `_sbrk`/`malloc`/`calloc`/`realloc` returns `NULL`,
+     before any subsequent checkpoint call runs to print those static
+     variables.~~ Use Stage 052's `PICO_DEBUG_MALLOC`-based telemetry
+     instead to see the failing call's kind and requested byte count
+     printed immediately before the panic.
 
 ## Scope limits observed
 

@@ -65,6 +65,34 @@ target_compile_definitions(microphp PRIVATE
     _GNU_SOURCE
     ZEND_ENABLE_STATIC_TSRMLS_CACHE=1
 )
+# MicroPHP: temporary Core-MINIT allocator telemetry (reviews/051's
+# correction to Stage 050's heap_probe.c approach). pico_malloc/malloc.c
+# (an INTERFACE source of the pico_malloc component, so it compiles as
+# part of THIS target with THESE definitions, not as a separately
+# pre-built SDK library) already prints "malloc/calloc/realloc N failed
+# to allocate memory" immediately before its own check_alloc() panics on
+# a null result -- unconditional on PICO_DEBUG_MALLOC_LOW_WATER below,
+# only gated on PICO_DEBUG_MALLOC itself -- so enabling it here is
+# sufficient to make the failing allocation's kind and requested byte
+# count visible before the "Out of memory" panic, which
+# platform/pico/heap_probe.c's own _sbrk-wrap telemetry (kept, see
+# below) could not do: execution never returns to print its own
+# post-failure static counters once pico_malloc panics.
+# PICO_DEBUG_MALLOC_LOW_WATER additionally makes a *successful*
+# allocation whose end address crosses into the last 32 KB below
+# __StackLimit (0x20080000 on this board -- see the FLASH/RAM addresses
+# recorded since reviews/044) print too, covering the "non-null but
+# crosses __StackLimit" panic path check_alloc() also has. It does not
+# gate the failure branch above, so the critical failure-path visibility
+# is unconditional; this threshold only trades some verbosity in the
+# final approach to exhaustion for visibility into that second panic
+# path, and may need retuning once real transcripts are seen. See
+# reviews/051-codex-review-core-minit-heap-telemetry.md and
+# reviews/052-core-minit-malloc-debug-telemetry.md.
+target_compile_definitions(microphp PRIVATE
+    PICO_DEBUG_MALLOC=1
+    PICO_DEBUG_MALLOC_LOW_WATER=0x20078000
+)
 # --gc-sections discards unreachable code/data sections at link time; it is
 # effective here only because build/php-src's own CFLAGS (scripts/build.sh)
 # now add -ffunction-sections -fdata-sections, splitting libphp.a's objects
