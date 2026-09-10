@@ -889,6 +889,55 @@
   running the prior (Stage 46) firmware, parked exactly where
   reviews/047's own transcript left it. See
   `reviews/048-module-minit-localization.md`.
+- Stage 49: an independent review
+  (`reviews/049-codex-review-module-minit-localization.md`) accepted the
+  Stage 48 per-module MINIT markers and reported flashing the
+  instrumented firmware to the Pico 2 W. The captured transcript reached
+  `MINIT: module 'Core' starting...`, then the Pico SDK's own
+  `pico_malloc/malloc.c` panicked with `Out of memory` — replacing the
+  "startup hang" hypothesis with a concrete allocator exhaustion during
+  the `Core` extension's MINIT. Traced Core's MINIT to
+  `zend_register_default_classes()` (nine sub-registrations:
+  interfaces, default exception, iterator wrapper, closure, generator,
+  weakref, attribute, and enum classes, plus Fiber only when enabled)
+  followed by `register_class_stdClass()`, none of which the existing
+  per-module marker distinguished. Directed adding finer-grained
+  before/after markers around each of those ten calls plus
+  allocation-safe heap telemetry (current heap position and remaining
+  distance to the Pico SDK's stack-limit boundary at each substep) to
+  identify the exact responsible registration call and whether
+  exhaustion is cumulative or a single oversized request.
+- Stage 50 read `pico_malloc/malloc.c` and confirmed
+  `malloc`/`calloc`/`realloc`/`free` are already wrapped (via
+  `--wrap=malloc` etc., declared by the Pico SDK's own `pico_malloc`
+  CMake target) to add its `check_alloc()` "would return NULL, or would
+  cross `__StackLimit`" panic check, so those symbols cannot be
+  intercepted a second time; `_sbrk()` (`pico_clib_interface/
+  newlib_interface.c`), the one lower-level primitive every allocator
+  path funnels through when replenishing its free list, is wrapped
+  instead — nothing in the Pico SDK or this project already claims it.
+  Added a twenty-first patch,
+  `patches/021-core-minit-heap-markers.patch`: before/after markers
+  around each of Core's ten registration calls
+  (`Zend/zend_default_classes.c`/`Zend/zend_builtin_functions.c`),
+  each paired with a call into new, allocation-free heap telemetry
+  (`platform/pico/heap_probe.c`, wrapping `_sbrk()` via a new
+  `--wrap=_sbrk` link option) that reports the current heap high-water
+  mark and remaining distance to `__StackLimit` via a non-allocating
+  `_sbrk(0)` query — documented as recursion-safe because the wrap
+  function itself only updates fixed-size static counters (no `printf`,
+  no allocation), and the only function that prints is called
+  exclusively from ordinary code between registration substeps, never
+  from inside an allocator. Rebuilt from a clean pipeline: all
+  twenty-one patches apply, `libphp.a` builds with zero new warnings,
+  the firmware links, all four outputs regenerate, zero unresolved
+  symbols remain, and FLASH/RAM headroom is essentially unchanged
+  (64.3%/20.0% used). Recorded the instrumented UF2's SHA-256
+  (`2bbf88655fe570b013aa7db88c7f7d106dacf6f2a4497e7001d4ee0f632a9c59`)
+  and the exact flash-and-capture steps for the next hardware
+  verification cycle, following this project's established two-role
+  pattern for hardware stages. See
+  `reviews/050-core-minit-heap-localization.md`.
 - Configure success is not compilation, linking, or execution success,
   but **PHP now compiles, links as a library, AND links into a complete
   Pico firmware image** — the first time in this project's history that
@@ -915,14 +964,17 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W twice (Stages 45 and 47). PHP initialization is narrowed but not yet
-  complete: signal/SAPI startup, the Zend engine core, and php.ini
-  suppression are all confirmed to complete on real hardware; the
-  remaining unknown is which registered extension's MINIT (inside
-  `zend_startup_modules()`) does not return, now individually
-  instrumented (Stage 48) but not yet observed on hardware. Source
+  W three times (Stages 45, 47, and 49). PHP initialization is narrowed
+  to a specific cause but not yet resolved: signal/SAPI startup, the
+  Zend engine core, and php.ini suppression are all confirmed to
+  complete on real hardware; the `Core` extension's MINIT is confirmed
+  to be the one that never returns, with the Pico SDK's allocator
+  panicking with "Out of memory" during it. Which of Core's ten
+  registration calls is responsible, and whether the cause is cumulative
+  heap exhaustion or a single oversized allocation, is now individually
+  instrumented (Stage 50) but not yet observed on hardware. Source
   execution and a validated device interaction model remain unverified.
-- 20 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 21 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -941,9 +993,10 @@
   `patches/017-exclude-lexbor.patch`,
   `patches/018-exclude-external-process.patch`,
   `patches/019-embed-startup-phase-markers.patch`,
-  `patches/020-module-minit-phase-markers.patch` (both temporary runtime
-  diagnostic instrumentation, intended for removal once startup is
-  validated). No optional PHP features are promised yet.
+  `patches/020-module-minit-phase-markers.patch`,
+  `patches/021-core-minit-heap-markers.patch` (all three temporary
+  runtime diagnostic instrumentation, intended for removal once startup
+  is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

@@ -1,0 +1,122 @@
+Subject: Add Core-MINIT registration markers calling into platform heap telemetry
+
+reviews/049 accepted the Stage 48 per-module MINIT markers and reported
+real-hardware verification: the captured serial transcript reached
+"MINIT: module 'Core' starting..." and then the Pico SDK's own
+pico_malloc/malloc.c panicked with "Out of memory", with no further
+output. Core's MINIT (Zend/zend_builtin_functions.c's
+ZEND_MINIT_FUNCTION(core)) calls zend_register_default_classes()
+(Zend/zend_default_classes.c, itself calling zend_register_interfaces(),
+zend_register_default_exception(), zend_register_iterator_wrapper(),
+zend_register_closure_ce(), zend_register_generator_ce(),
+zend_register_weakref_ce(), zend_register_attribute_ce(), and
+zend_register_enum_ce() in sequence, plus zend_register_fiber_ce() only
+when ZEND_FIBER_SUPPORT is enabled, which it is not on this target),
+then register_class_stdClass() -- none of which the existing Stage 048
+per-module marker distinguishes.
+
+The review directed adding before/after markers around every one of
+those calls plus register_class_stdClass(), together with allocation-
+safe heap telemetry (current program-break/high-water position and
+remaining distance to the Pico SDK's __StackLimit at each substep),
+explicitly warning that printing from inside an allocator may recurse
+and asking for a documented recursion-safety argument.
+
+This patch adds an `extern void microphp_heap_report(const char
+*phase);` declaration (defined in the new platform/pico/heap_probe.c,
+not part of this patch -- no header is shared between php-src and the
+platform layer) and a call to it immediately before and immediately
+after each of the nine registration calls above, in both
+Zend/zend_default_classes.c and Zend/zend_builtin_functions.c.
+microphp_heap_report() queries the current heap position via a
+non-allocating _sbrk(0) call and prints it along with running
+sbrk-call/failure counters -- see platform/pico/heap_probe.c's own
+comment for the full choice of _sbrk() as the wrap target (pico_malloc
+already wraps malloc/calloc/realloc/free, so those symbols are already
+claimed; _sbrk() is the one lower-level primitive every allocator path
+funnels through that nothing else wraps) and the recursion-safety
+argument (the wrap function itself only updates fixed-size static
+state, no printf; the printing function is called exclusively from
+ordinary code between registration substeps, never from inside an
+allocator, and stdout's buffer is already established by the many
+earlier phase markers that print successfully before Core's MINIT is
+ever reached).
+
+This is temporary diagnostic instrumentation for runtime validation, not
+a permanent feature -- labeled as such in both files' comments,
+alongside patches/019 and patches/020's existing markers, which remain
+active for this diagnostic run.
+
+--- a/Zend/zend_default_classes.c
++++ b/Zend/zend_default_classes.c
+@@ -31,0 +32,15 @@
++/* MicroPHP: temporary Core-MINIT heap telemetry (reviews/049's captured
++ * transcript localized a Pico SDK "Out of memory" allocator panic to
++ * somewhere inside Core's MINIT, i.e. zend_register_default_classes()
++ * or register_class_stdClass(), without identifying which registration
++ * call is responsible). Defined in platform/pico/heap_probe.c; declared
++ * here since no header is shared between php-src and the platform
++ * layer. Each call reports the current heap high-water mark and the
++ * remaining distance to the Pico SDK's stack-limit boundary via a
++ * non-allocating _sbrk(0) query -- see that file's own comment for the
++ * full recursion-safety argument. Remove once the responsible
++ * registration call is identified and fixed. See
++ * reviews/049-codex-review-module-minit-localization.md and
++ * reviews/050-core-minit-heap-localization.md. */
++extern void microphp_heap_report(const char *phase);
++
+@@ -33,0 +49 @@
++	microphp_heap_report("before zend_register_interfaces");
+@@ -34,0 +51,3 @@
++	microphp_heap_report("after zend_register_interfaces");
++
++	microphp_heap_report("before zend_register_default_exception");
+@@ -35,0 +55,3 @@
++	microphp_heap_report("after zend_register_default_exception");
++
++	microphp_heap_report("before zend_register_iterator_wrapper");
+@@ -36,0 +59,3 @@
++	microphp_heap_report("after zend_register_iterator_wrapper");
++
++	microphp_heap_report("before zend_register_closure_ce");
+@@ -37,0 +63,3 @@
++	microphp_heap_report("after zend_register_closure_ce");
++
++	microphp_heap_report("before zend_register_generator_ce");
+@@ -38,0 +67,3 @@
++	microphp_heap_report("after zend_register_generator_ce");
++
++	microphp_heap_report("before zend_register_weakref_ce");
+@@ -39,0 +71,3 @@
++	microphp_heap_report("after zend_register_weakref_ce");
++
++	microphp_heap_report("before zend_register_attribute_ce");
+@@ -40,0 +75,3 @@
++	microphp_heap_report("after zend_register_attribute_ce");
++
++	microphp_heap_report("before zend_register_enum_ce");
+@@ -41,0 +79,2 @@
++	microphp_heap_report("after zend_register_enum_ce");
++
+@@ -42,0 +82 @@
++	microphp_heap_report("before zend_register_fiber_ce");
+@@ -43,0 +84 @@
++	microphp_heap_report("after zend_register_fiber_ce");
+
+--- a/Zend/zend_builtin_functions.c
++++ b/Zend/zend_builtin_functions.c
+@@ -35,0 +36,6 @@
++
++/* MicroPHP: temporary Core-MINIT heap telemetry, matching
++ * Zend/zend_default_classes.c's own declaration/comment. See
++ * reviews/049-codex-review-module-minit-localization.md and
++ * reviews/050-core-minit-heap-localization.md. */
++extern void microphp_heap_report(const char *phase);
+@@ -37,0 +44 @@
++	microphp_heap_report("before zend_register_default_classes");
+@@ -38,0 +46 @@
++	microphp_heap_report("after zend_register_default_classes");
+@@ -39,0 +48 @@
++	microphp_heap_report("before register_class_stdClass");
+@@ -40,0 +50 @@
++	microphp_heap_report("after register_class_stdClass");

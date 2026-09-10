@@ -33,7 +33,16 @@ set(MICROPHP_PHP_LIB "${MICROPHP_PHP_SRC_DIR}/.libs/libphp.a")
 # in target-specific platform code, not in PHP source. See
 # reviews/043-codex-review-external-process-exclusion.md and
 # reviews/044-pico-posix-compat-layer.md.
-add_executable(microphp main_php.c posix_shims.c)
+# heap_probe.c: temporary Core-MINIT heap telemetry (reviews/049's
+# captured transcript localized a Pico SDK "Out of memory" allocator
+# panic to somewhere inside Core's MINIT; this wraps _sbrk() -- the one
+# lower-level primitive not already claimed by pico_malloc's own
+# malloc/calloc/realloc/free wraps -- to report heap state between
+# Core's registration substeps). Remove once the responsible substep is
+# identified and fixed. See
+# reviews/049-codex-review-module-minit-localization.md and
+# reviews/050-core-minit-heap-localization.md.
+add_executable(microphp main_php.c posix_shims.c heap_probe.c)
 target_include_directories(microphp PRIVATE
     "${MICROPHP_PHP_SRC_DIR}"
     "${MICROPHP_PHP_SRC_DIR}/main"
@@ -63,7 +72,7 @@ target_compile_definitions(microphp PRIVATE
 # reviews/037-codex-review-fiber-exclusion.md and
 # reviews/038-link-reachability-baseline.md.
 target_link_libraries(microphp pico_stdlib "${MICROPHP_PHP_LIB}" m)
-target_link_options(microphp PRIVATE "LINKER:-Map=microphp.map" "LINKER:--gc-sections")
+target_link_options(microphp PRIVATE "LINKER:-Map=microphp.map" "LINKER:--gc-sections" "LINKER:--wrap=_sbrk")
 pico_enable_stdio_usb(microphp 1)
 pico_enable_stdio_uart(microphp 0)
 pico_add_extra_outputs(microphp)
