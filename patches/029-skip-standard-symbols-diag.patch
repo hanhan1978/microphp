@@ -1,0 +1,88 @@
+Subject: Add a reversible standard-symbols registration skip diagnostic
+
+reviews/078 accepted Stage 77 (standard-MINIT telemetry) for hardware
+validation. reviews/080 reported the real hardware transcript
+(reviews/079): with date omitted, standard's function table curated,
+Reflection omitted, uri's lifecycle reduced to a no-op, SPL omitted,
+and standard-MINIT telemetry active, Core, pcre, hash, json, random,
+and minimal uri all completed as before. Standard MINIT then printed
+"before basic_globals_ctor" (405,300 bytes used, 16,384 remaining),
+"after basic_globals_ctor" (delta 0), "before
+register_basic_functions_symbols", and no matching after marker,
+followed by `malloc 16384 failed to allocate memory`. This proves
+register_basic_functions_symbols(module_number) is the exact operation
+requesting the failing 16,384-byte allocation -- no later class,
+submodule, or URL-wrapper registration ran.
+
+reviews/080 identified register_basic_functions_symbols() as the
+generated bulk registration routine for ext/standard's userland
+constants (extraction/sorting modes, count modes, assertion flags, URL
+parts, math constants, crypt capabilities, HTML flags, image types,
+info/credits flags, locale values, string/path flags, and others), and
+confirmed the embedded validation script's only ext/standard calls,
+count([1, 2, 3]) and strtoupper('microphp'), reference none of them.
+Read PHP_FUNCTION(count) in ext/standard/array.c: its `mode` parameter
+defaults to the C-level macro PHP_COUNT_NORMAL, a compile-time literal
+compared directly against another compile-time macro
+(PHP_COUNT_RECURSIVE) -- no runtime constant-table lookup.
+PHP_FUNCTION(strtoupper) takes no mode/flags parameter at all. Neither
+implementation depends on any userland constant being registered, so
+skipping the bulk registration call is safe for this embedded test.
+
+Added MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS, off by default, around the
+single call to register_basic_functions_symbols(module_number) in
+PHP_MINIT_FUNCTION(basic): when active, the call is skipped entirely,
+replaced by one microphp_heap_report() marker ("standard MINIT: skipped
+register_basic_functions_symbols (diagnostic)"), matching the same
+skip-and-report pattern already used for date/Reflection/SPL module
+omission. When inactive, the code is exactly what patches/028 already
+produces (the plain call, optionally bracketed by
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS's own before/after markers,
+unchanged). Execution continues immediately into
+register_class___PHP_Incomplete_Class() and the rest of standard MINIT,
+completely unmodified. No class registration, standard submodule, URL
+wrapper, or other module was touched. register_basic_functions_symbols()
+itself, and all of ext/standard's other generated tables and source,
+remain fully compiled in this diagnostic stage; only the one call site
+is skipped.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, and
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS switches, which remain active
+for this diagnostic run.
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -372,0 +373 @@
++#endif
+@@ -373,0 +375,22 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/080).
++ * reviews/078/080 confirmed the fine-grained standard-MINIT telemetry
++ * added in patches/028 (reviews/077) works on hardware and identified
++ * register_basic_functions_symbols() -- the generated bulk registration
++ * routine for ext/standard's userland constants (extraction/sorting
++ * modes, count modes, assertion flags, URL parts, math constants, crypt
++ * capabilities, HTML flags, image types, info/credits flags, locale
++ * values, string/path flags, and others) -- as the exact operation
++ * requesting the failing 16,384-byte allocation with only 16,384 bytes
++ * remaining. The embedded validation script's only ext/standard calls,
++ * count([1, 2, 3]) and strtoupper('microphp'), reference none of these
++ * constants, and their C implementations (PHP_FUNCTION(count)'s `mode`
++ * parameter defaults to the C-level macro PHP_COUNT_NORMAL, a
++ * compile-time literal, not a runtime constant-table lookup;
++ * PHP_FUNCTION(strtoupper) takes no mode parameter at all) do not
++ * require any of them to be present in the global constant table. See
++ * reviews/080-codex-review-stage-077-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++	microphp_heap_report("standard MINIT: skipped register_basic_functions_symbols (diagnostic)");
++#else
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
+@@ -380,0 +404,2 @@
++#endif
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS */
+@@ -381,0 +407 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS

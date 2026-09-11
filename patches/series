@@ -27,3 +27,4 @@
 026-uri-minimal-module-diag.patch
 027-spl-omission-diag.patch
 028-standard-minit-heap-reports.patch
+029-skip-standard-symbols-diag.patch
