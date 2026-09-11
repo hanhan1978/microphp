@@ -35,15 +35,17 @@ case "$stage" in
         # reviews/038-link-reachability-baseline.md.
         # MICROPHP_DIAG_CFLAGS: an optional, empty-by-default hook for
         # temporary, reversible pre-Core heap diagnostic experiments. The
-        # current proven/candidate combination (reviews/064) is:
-        # MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_DATE_MODULE=1 -DMICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS=1 -DMICROPHP_DIAG_SKIP_REFLECTION_MODULE=1"
-        # (see main/main.c's and ext/standard/basic_functions.c's
-        # matching #ifdefs). Unset or empty reproduces the normal build
-        # exactly; never set by this script itself. See
+        # current proven/candidate combination (reviews/068) is:
+        # MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_DATE_MODULE=1 -DMICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS=1 -DMICROPHP_DIAG_SKIP_REFLECTION_MODULE=1 -DMICROPHP_DIAG_MINIMAL_URI_MODULE=1"
+        # (see main/main.c, ext/standard/basic_functions.c, and
+        # ext/uri/php_uri.c for the matching #ifdefs). Unset or empty
+        # reproduces the normal build exactly; never set by this script
+        # itself. See
         # reviews/057-codex-review-pre-core-hardware-accounting.md,
         # reviews/058-ini-and-standard-ab-experiments.md,
-        # reviews/061-date-omission-and-curated-standard.md, and
-        # reviews/065-reflection-omission.md.
+        # reviews/061-date-omission-and-curated-standard.md,
+        # reviews/065-reflection-omission.md, and
+        # reviews/068-codex-review-stage-065-hardware.md.
         : "${MICROPHP_DIAG_CFLAGS:=}"
         export CFLAGS="$isa_flags -Os -ffunction-sections -fdata-sections $MICROPHP_DIAG_CFLAGS"
         export LDFLAGS="$isa_flags --specs=nosys.specs"

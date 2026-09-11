@@ -1193,23 +1193,34 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W seven times (Stages 45, 47, 49, the Stage 52 build verified in Stage
+  W eight times (Stages 45, 47, 49, the Stage 52 build verified in Stage
   53/54, the Stage 55 build verified in Stage 56/57, the Stage 58 build
-  verified in Stage 59/60, and the Stage 61 build verified in Stage
-  62-64). The original `Core` MINIT allocator panic is resolved on real
-  hardware, and startup now advances well past it: with `date` omitted
-  and `ext/standard`'s function table curated down from ~700 entries to
-  the two the embedded script needs, `Core`, `pcre`, `hash`, `json`, and
-  `random`'s MINITs all complete in turn, moving the boundary to
-  `Reflection`'s own MINIT (which fails a 2,048-byte allocation with
-  only 12,288 bytes remaining) — the next, not-yet-observed-on-hardware
-  target, now with a dependency-verified, reversible omission diagnostic
-  ready (Stage 65). The pre-Core heap picture remains fully reconciled
-  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
-  registration 147,456 bytes; internal extension registration
-  culminating in `standard` 86,016 bytes, now curated). Source execution
-  and a validated device interaction model remain unverified.
-- 25 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  verified in Stage 59/60, the Stage 61 build verified in Stage 62-64,
+  and the Stage 65 build verified in Stage 66-68). The original `Core`
+  MINIT allocator panic is resolved on real hardware, and startup now
+  advances well past it: with `date` omitted, `ext/standard`'s function
+  table curated down from ~700 entries to the two the embedded script
+  needs, and `Reflection` omitted, `Core`, `pcre`, `hash`, `json`, and
+  `random`'s MINITs all complete in turn exactly as before, moving the
+  boundary to `uri`'s own MINIT (which fails a 256-byte allocation with
+  only 12,288 bytes remaining). `ext/standard/basic_functions.c`
+  declares `ZEND_MOD_REQUIRED("uri")`, so `uri` cannot be omitted the
+  same way as `date`/`Reflection`; Stage 69 instead adds a
+  dependency-verified minimal-lifecycle diagnostic that keeps a module
+  named `uri` registered (satisfying `standard`'s required dependency)
+  while its MINIT/MSHUTDOWN become the smallest safe no-op for this
+  embedded test — class registration, object handlers, and the
+  persistent parser table are never populated, and MSHUTDOWN is likewise
+  a no-op so it cannot destroy that uninitialized table. `uri`'s RINIT
+  and post-deactivate callbacks needed no change: with `HAVE_LEXBOR`
+  undefined in this pinned tree, both were already unconditional no-ops.
+  This is the next, not-yet-observed-on-hardware target. The pre-Core
+  heap picture remains fully reconciled (`zend_startup()` 151,552 bytes;
+  PHP-core plus Zend ini-entry registration 147,456 bytes; internal
+  extension registration culminating in `standard` 86,016 bytes, now
+  curated). Source execution and a validated device interaction model
+  remain unverified.
+- 26 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1233,7 +1244,8 @@
   `patches/022-pre-core-heap-markers.patch`,
   `patches/023-ini-split-and-standard-diag.patch`,
   `patches/024-date-and-curated-standard-diag.patch`,
-  `patches/025-reflection-omission-diag.patch` (all seven temporary
+  `patches/025-reflection-omission-diag.patch`,
+  `patches/026-uri-minimal-module-diag.patch` (all eight temporary
   runtime diagnostic instrumentation, intended for removal once startup
   is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.

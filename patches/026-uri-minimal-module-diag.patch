@@ -1,0 +1,89 @@
+Subject: Add a reversible minimal-uri-module diagnostic
+
+reviews/066 accepted Stage 65 (Reflection omission) for hardware
+validation. reviews/068 reported the real hardware transcript
+(reviews/067): with date omitted, standard's function table curated, and
+Reflection omitted, Core, pcre, hash, json, and random's MINITs all
+completed exactly as in reviews/064's table. Startup then entered `uri`
+MINIT with 12,288 bytes remaining and failed a 256-byte allocation --
+the next exact boundary.
+
+reviews/068 explicitly ruled out reusing the date/Reflection
+registration-skip pattern for `uri`: ext/standard/basic_functions.c's
+standard_deps[] declares ZEND_MOD_REQUIRED("uri"), so omitting uri's
+module registration entirely would leave the retained standard module
+with an unsatisfied required dependency and would test a different
+failure mode. reviews/068 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_MINIMAL_URI_MODULE, that keeps a module named "uri"
+registered (satisfying standard's dependency) while replacing its
+runtime lifecycle with the smallest safe no-op for this embedded test.
+
+Read ext/uri/php_uri.c's PHP_MINIT_FUNCTION(uri), PHP_MSHUTDOWN_FUNCTION(uri),
+PHP_RINIT_FUNCTION(uri), and ZEND_MODULE_POST_ZEND_DEACTIVATE_D(uri) in
+full. MINIT registers the RFC3986 URI class family (and, only when
+HAVE_LEXBOR is defined, the WHATWG class family), the comparison-mode
+enum, the exception/error classes, object handlers, zend_hash_init()s
+the persistent uri_parsers table, and registers the RFC3986 and legacy
+php_parse_url-compatible parsers into it. MSHUTDOWN's only action is
+zend_hash_destroy(&uri_parsers). In this pinned tree HAVE_LEXBOR is
+undefined (confirmed in main/php_config.h: "#undef HAVE_LEXBOR", per
+patches/017's exclusion), so RINIT and the post-deactivate callback are
+already unconditional no-ops (their only body is a HAVE_LEXBOR-guarded
+call into the WHATWG parser's own RINIT/deactivate, compiled out
+entirely) -- neither touches uri_parsers and neither needed any change.
+
+Confirmed by grepping every retained extension (main/streams/streams.c,
+ext/standard/ftp_fopen_wrapper.c, ext/standard/http_fopen_wrapper.c --
+the only other files calling php_uri_get_parser()/
+php_uri_parse_to_struct()/php_uri_struct_free() in this build are
+ext/filter, ext/openssl, ext/soap, and ext/zend_test, none of which are
+compiled into this firmware) that every call into the uri_parsers table
+is reachable only from an ftp:// or http:// stream open, never from
+module startup, request startup, or any operation the retained embedded
+validation script performs (it opens no streams and calls no URI API).
+Skipping uri_parsers' population is therefore safe for this diagnostic's
+scope, provided MSHUTDOWN is also skipped so it cannot destroy an
+uninitialized zend_array.
+
+Chosen shape, per reviews/068's own stated preference for small
+diagnostic-only callbacks over changes spread through class-registration
+functions: wrap PHP_MINIT_FUNCTION(uri) and PHP_MSHUTDOWN_FUNCTION(uri)
+each in an #ifdef MICROPHP_DIAG_MINIMAL_URI_MODULE / #else, giving each a
+diagnostic no-op body under the flag and leaving the original body,
+byte-for-byte, under #else. uri_module_entry itself is untouched --
+both variants still wire PHP_MINIT(uri)/PHP_MSHUTDOWN(uri), uri_deps, and
+the literal name "uri", so the diagnostics-off path recompiles to the
+same code as before and no new "defined but not used" warning appears
+for either function under either configuration.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation -- labeled as such, alongside the existing
+MICROPHP_DIAG_SKIP_DATE_MODULE, MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+and MICROPHP_DIAG_SKIP_REFLECTION_MODULE switches, which remain active
+for this diagnostic run.
+
+--- a/ext/uri/php_uri.c
++++ b/ext/uri/php_uri.c
+@@ -1099,0 +1100,11 @@
++#ifdef MICROPHP_DIAG_MINIMAL_URI_MODULE
++static PHP_MINIT_FUNCTION(uri)
++{
++	/* Diagnostic: uri stays registered under its normal name so
++	 * ext/standard's required dependency on it is satisfied, but no
++	 * class, object handler, or parser is registered. uri_parsers is
++	 * left zero-initialized; PHP_MSHUTDOWN(uri) below must not destroy
++	 * it while this is active. */
++	return SUCCESS;
++}
++#else
+@@ -1147,0 +1159 @@
++#endif /* MICROPHP_DIAG_MINIMAL_URI_MODULE */
+@@ -1161,0 +1174,6 @@
++#ifdef MICROPHP_DIAG_MINIMAL_URI_MODULE
++static PHP_MSHUTDOWN_FUNCTION(uri)
++{
++	return SUCCESS;
++}
++#else
+@@ -1167,0 +1186 @@
++#endif /* MICROPHP_DIAG_MINIMAL_URI_MODULE */
