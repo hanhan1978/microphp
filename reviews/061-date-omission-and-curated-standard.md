@@ -20,6 +20,20 @@ real hardware** — the connected Pico 2 W is in application-USB mode
 (`2e8a:0009`), and the flash-and-capture cycle is the next action for
 whoever has physical hardware access.
 
+**Correction (added by Stage 63, per
+`reviews/062-codex-review-date-curated-standard.md`):** the "Steps
+needed for hardware verification" section below originally claimed the
+embedded test script's closure/loop check would fail with an
+undefined-function error under the curated standard table, since "most
+standard functions were removed." This is wrong: the script's only
+`ext/standard` dependencies are `strtoupper()` and `count()`, both
+retained; the closure/loop check itself is pure PHP language (no
+`ext/standard` call at all). This candidate can reach the exact
+`MICROPHP_RUNTIME_OK` marker if startup completes. See the corrected
+step 3 below and `reviews/064-codex-review-stage-061-hardware.md` for
+the real hardware result (Reflection's MINIT is the next boundary, not
+a script-level function-lookup failure).
+
 ## Result
 
 - `Zend/zend_API.c`: an `extern void microphp_heap_report(const char
@@ -233,11 +247,19 @@ this stage's diagnostic UF2 transferred to it.
    drive; the board flashes and reboots automatically into the new
    firmware (application USB `2e8a:0009`, serial `74CBADE893B9FB1E`).
 3. Capture serial from the earliest available boot output through
-   `Out of mem`, a later module's MINIT failure, `MICROPHP_CHECK_FAILED:
-   ...` (expected for any script check beyond `strtoupper`/`count`, if
-   the script advances that far — the closure/loop check does not call
-   either curated function, so it would report undefined-function
-   errors of its own kind, not a silent pass), or `MICROPHP_RUNTIME_OK`.
+   `Out of mem`, a later module's MINIT failure, or
+   `MICROPHP_RUNTIME_OK`. **Correction (added by Stage 63, per
+   reviews/062-codex-review-date-curated-standard.md): the sentence
+   originally here claiming the script's closure/loop check would fail
+   with an undefined-function error was wrong.** The embedded test
+   script's checks are arithmetic, `strtoupper()`, `count()`, a named
+   function call, and a closure with a loop — only `strtoupper()` and
+   `count()` call into `ext/standard` at all, and both are retained by
+   the curated table; the closure/loop check itself uses only PHP
+   language features (variables, a `for` loop, arithmetic), calling no
+   `ext/standard` function whatsoever. This candidate can therefore
+   reach the exact `MICROPHP_RUNTIME_OK` marker if startup completes,
+   with no undefined-function error expected from the script itself.
    Preserve the complete raw transcript in the repository.
 4. Read every `module MINIT: before/after <name>` line (now present for
    every module, not only Core) to see whether `date`'s omission is

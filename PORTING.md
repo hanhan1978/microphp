@@ -1126,6 +1126,47 @@
   and the exact flash-and-capture steps for the next hardware
   verification cycle. See
   `reviews/061-date-omission-and-curated-standard.md`.
+- Stage 62/63/64: independent reviews
+  (`reviews/062-codex-review-date-curated-standard.md`,
+  `reviews/064-codex-review-stage-061-hardware.md`) accepted Stage 61
+  for hardware validation, corrected a documentation error in its own
+  review file (the embedded script's closure/loop check needs no
+  `ext/standard` function at all; only `strtoupper()`/`count()` are
+  used, both retained, so the candidate could reach `MICROPHP_RUNTIME_OK`
+  if startup completed), and reported the real hardware transcript
+  (`reviews/063-stage-061-raw-serial.log`): with `date` omitted and
+  `standard`'s function table curated, `Core`, `pcre`, `hash`, `json`,
+  and `random`'s MINITs all completed in turn (61,440 / 4,096 / 4,096 /
+  20,480 / 12,288 bytes respectively), then `Reflection` started with
+  only 12,288 bytes remaining and failed a 2,048-byte allocation —
+  `MICROPHP_RUNTIME_OK` was not reached. Directed omitting Reflection's
+  entire module as one isolated next diagnostic (explicitly not combined
+  with removing `json`, `random`, `spl`, or `uri` in the same step),
+  since the current script needs no Reflection API and trimming
+  individual Reflection classes would be poor value with so little
+  margin remaining.
+- Stage 65 confirmed via `ext/reflection/php_reflection.c`'s own
+  `reflection_module_entry` literal that the module's registered name is
+  `"Reflection"` (capital R) and that it declares no dependencies
+  (`STANDARD_MODULE_HEADER`, not the `_EX` variant used by modules with
+  `deps`), and via `grep` that no retained extension declares a
+  dependency on it. Added a twenty-fifth patch,
+  `patches/025-reflection-omission-diag.patch`: a new
+  `MICROPHP_DIAG_SKIP_REFLECTION_MODULE` diagnostic in `main/main.c`,
+  structurally identical to the existing `MICROPHP_DIAG_SKIP_DATE_MODULE`
+  block. Corrected the documentation error identified in
+  `reviews/062-codex-review-date-curated-standard.md` directly in
+  `reviews/061-date-omission-and-curated-standard.md`. Rebuilt both the
+  diagnostics-off baseline and the combined three-flag candidate (date
+  omitted + standard curated + Reflection omitted) from a clean
+  pipeline: all twenty-five patches apply, both variants compile with
+  zero new warnings, link with zero unresolved symbols, and show no
+  FLASH/RAM overflow; the compile log confirms all three diagnostic
+  macros are present in the candidate's actual compile commands.
+  Recorded the candidate UF2's SHA-256
+  (`2314ce0820dfa7ad2ed0d0987b32f8a5afa536e1a1cd53e06aed374371dd9354`)
+  and the exact flash-and-capture steps for the next hardware
+  verification cycle. See `reviews/065-reflection-omission.md`.
 - Configure success is not compilation, linking, or execution success,
   but **PHP now compiles, links as a library, AND links into a complete
   Pico firmware image** — the first time in this project's history that
@@ -1152,22 +1193,23 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W six times (Stages 45, 47, 49, the Stage 52 build verified in Stage
-  53/54, the Stage 55 build verified in Stage 56/57, and the Stage 58
-  build verified in Stage 59/60). The original `Core` MINIT allocator
-  panic is resolved on real hardware: with `ext/standard`'s function
-  table curated down from ~700 entries, **every Core class registration
-  now completes**, moving the boundary to `date`'s own MINIT (the next,
-  not-yet-observed-on-hardware target, now with a dependency-verified,
-  reversible omission diagnostic ready — Stage 61). The pre-Core heap
-  picture is fully reconciled: `zend_startup()` (151,552 bytes),
-  PHP-core plus Zend ini-entry registration (147,456 bytes, split into
-  its two responsible sub-calls), and internal extension registration
-  culminating in `standard` (86,016 bytes, now curated rather than
-  skipped wholesale) account for the full pre-Core high-water mark.
-  Source execution and a validated device interaction model remain
-  unverified.
-- 24 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  W seven times (Stages 45, 47, 49, the Stage 52 build verified in Stage
+  53/54, the Stage 55 build verified in Stage 56/57, the Stage 58 build
+  verified in Stage 59/60, and the Stage 61 build verified in Stage
+  62-64). The original `Core` MINIT allocator panic is resolved on real
+  hardware, and startup now advances well past it: with `date` omitted
+  and `ext/standard`'s function table curated down from ~700 entries to
+  the two the embedded script needs, `Core`, `pcre`, `hash`, `json`, and
+  `random`'s MINITs all complete in turn, moving the boundary to
+  `Reflection`'s own MINIT (which fails a 2,048-byte allocation with
+  only 12,288 bytes remaining) — the next, not-yet-observed-on-hardware
+  target, now with a dependency-verified, reversible omission diagnostic
+  ready (Stage 65). The pre-Core heap picture remains fully reconciled
+  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
+  registration 147,456 bytes; internal extension registration
+  culminating in `standard` 86,016 bytes, now curated). Source execution
+  and a validated device interaction model remain unverified.
+- 25 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1190,7 +1232,8 @@
   `patches/021-core-minit-heap-markers.patch`,
   `patches/022-pre-core-heap-markers.patch`,
   `patches/023-ini-split-and-standard-diag.patch`,
-  `patches/024-date-and-curated-standard-diag.patch` (all six temporary
+  `patches/024-date-and-curated-standard-diag.patch`,
+  `patches/025-reflection-omission-diag.patch` (all seven temporary
   runtime diagnostic instrumentation, intended for removal once startup
   is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.

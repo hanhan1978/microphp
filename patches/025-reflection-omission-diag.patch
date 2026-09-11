@@ -1,0 +1,68 @@
+Subject: Add a reversible Reflection-module omission diagnostic
+
+reviews/062 accepted Stage 61 for hardware validation and corrected a
+documentation error in reviews/061 (the embedded test script's
+closure/loop check uses no ext/standard function at all; only
+strtoupper()/count() are needed, both retained by the curated table, so
+the candidate could in principle reach MICROPHP_RUNTIME_OK). reviews/064
+reported the real hardware transcript: with date omitted and standard's
+function table curated, Core, pcre, hash, json, and random's MINITs all
+completed. Reflection then started with only 12,288 bytes remaining and
+failed a 2,048-byte allocation -- the next exact boundary.
+
+reviews/064 directed adding one more off-by-default diagnostic,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, using the same narrow iteration
+pattern already used for MICROPHP_DIAG_SKIP_DATE_MODULE: skip
+Reflection's entire module registration in
+main/main.c's php_register_extensions(), without touching Reflection's
+own generated function/class tables or its compiled/linked code.
+
+Confirmed via ext/reflection/php_reflection.c's reflection_module_entry
+literal that the module's registered name is "Reflection" (capital R)
+and that it uses the plain STANDARD_MODULE_HEADER (no _EX variant, so it
+declares no deps of its own); grep across every retained extension found
+no ZEND_MOD_REQUIRED("Reflection")/ZEND_MOD_OPTIONAL("Reflection")
+anywhere. The current embedded test script uses no Reflection API, so
+omitting the module is a safe, targeted next diagnostic per reviews/064's
+own explicit direction not to combine it with removing json, random,
+SPL, uri, or other modules in the same step.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE
+and MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS switches and patches/019-023's
+markers, which remain active for this diagnostic run.
+
+--- a/main/main.c
++++ b/main/main.c
+@@ -2166 +2166,20 @@
+- * reviews/061-date-omission-and-curated-standard.md. */
++ * reviews/061-date-omission-and-curated-standard.md.
++ *
++ * MICROPHP_DIAG_SKIP_REFLECTION_MODULE (reviews/064): with date omitted
++ * and standard's function table curated, the hardware transcript showed
++ * Core, pcre, hash, json, and random's MINITs all completing, then
++ * `Reflection` starting with only 12,288 bytes remaining and failing a
++ * 2,048-byte allocation. The module name is `"Reflection"` (capital R;
++ * confirmed by reading ext/reflection/php_reflection.c's
++ * reflection_module_entry literal directly, not assumed from the
++ * transcript's own capitalization). That literal uses the plain
++ * STANDARD_MODULE_HEADER (no _EX variant), so it declares no `deps` of
++ * its own, and -- as with `date` -- `grep` across every retained
++ * extension found no `ZEND_MOD_REQUIRED("Reflection")`/
++ * `ZEND_MOD_OPTIONAL("Reflection")` anywhere. The current embedded test
++ * script uses no Reflection API, so skipping its entire module
++ * registration (same narrow pattern as date, not a change to
++ * Reflection's own generated function/class tables) is a safe, targeted
++ * next diagnostic. See
++ * reviews/064-codex-review-stage-061-hardware.md and
++ * reviews/065-reflection-omission.md. */
+@@ -2178,0 +2198,9 @@
++				snprintf(microphp_phase_buf, sizeof(microphp_phase_buf),
++					"register_extensions: skipped %s (diagnostic)", (*ptr)->name);
++				microphp_heap_report(microphp_phase_buf);
++				ptr++;
++				continue;
++			}
++#endif
++#ifdef MICROPHP_DIAG_SKIP_REFLECTION_MODULE
++			if (strcmp((*ptr)->name, "Reflection") == 0) {
