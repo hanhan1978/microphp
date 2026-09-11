@@ -1193,36 +1193,39 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W eleven times (Stages 45, 47, 49, the Stage 52 build verified in
+  W twelve times (Stages 45, 47, 49, the Stage 52 build verified in
   Stage 53/54, the Stage 55 build verified in Stage 56/57, the Stage 58
   build verified in Stage 59/60, the Stage 61 build verified in Stage
   62-64, the Stage 65 build verified in Stage 66-68, the Stage 69 build
   verified in Stage 70-72, the Stage 73 build verified in Stage 74-76,
-  and the Stage 77 build verified in Stage 78-80). The original `Core`
-  MINIT allocator panic is resolved on real hardware, and startup now
-  advances well past it: with `date` omitted, `ext/standard`'s function
-  table curated down from ~700 entries to the two the embedded script
-  needs, `Reflection` omitted, `uri`'s lifecycle reduced to a
-  dependency-preserving no-op, and `SPL` omitted, `Core`, `pcre`,
-  `hash`, `json`, `random`, and `uri`'s MINITs all complete in turn
-  (`uri` again with zero heap growth). Stage 77's fine-grained
-  standard-MINIT telemetry (reviews/077) then pinpointed the exact next
-  boundary on hardware (reviews/080): `register_basic_functions_symbols()`,
-  the generated bulk registration routine for `ext/standard`'s userland
-  constants, requests the failing 16,384-byte allocation with only
-  16,384 bytes remaining; no later class, submodule, or URL-wrapper
-  registration ran. The embedded script's only `ext/standard` calls,
-  `count()` and `strtoupper()`, reference none of those constants and
-  their C implementations do not require any of them to be registered,
-  so Stage 81 adds a dependency-verified diagnostic skip for that one
-  call, leaving every class registration, standard submodule, and URL
-  wrapper untouched. This is the next, not-yet-observed-on-hardware
-  target. The pre-Core heap picture remains fully reconciled
-  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
-  registration 147,456 bytes; internal extension registration
+  the Stage 77 build verified in Stage 78-80, and the Stage 81 build
+  verified in Stage 82-84). The original `Core` MINIT allocator panic is
+  resolved on real hardware, and startup now advances well past it: with
+  `date` omitted, `ext/standard`'s function table curated down from
+  ~700 entries to the two the embedded script needs, `Reflection`
+  omitted, `uri`'s lifecycle reduced to a dependency-preserving no-op,
+  `SPL` omitted, and `ext/standard`'s bulk userland-symbol registration
+  skipped (Stage 81, confirmed on hardware), `Core`, `pcre`, `hash`,
+  `json`, `random`, and `uri`'s MINITs all complete in turn (`uri` again
+  with zero heap growth), and standard MINIT advances through its class
+  registrations and the `var`, `file`, `browscap`, and
+  `standard_filters` submodules before failing a 32-byte allocation
+  inside `user_filters` with zero bytes remaining (reviews/084).
+  `BASIC_MINIT_SUBMODULE(file)` alone consumed two 4 KiB heap pages —
+  the largest recoverable cost measured in that run — and file/stream
+  functionality is outside both the current minimum embedded script and
+  the no-filesystem milestone, so Stage 85 adds a dependency-verified
+  diagnostic that skips file's MINIT/MSHUTDOWN pair together (guarded by
+  one shared macro name so the pair cannot go out of sync), leaving
+  `user_filters` and every other class, submodule, and URL wrapper
+  untouched. This is the next, not-yet-observed-on-hardware target — per
+  reviews/084's own instruction, Stage 85 is a build-only implementation
+  stage with no hardware flash. The pre-Core heap picture remains fully
+  reconciled (`zend_startup()` 151,552 bytes; PHP-core plus Zend
+  ini-entry registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source execution
   and a validated device interaction model remain unverified.
-- 29 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 30 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1250,9 +1253,10 @@
   `patches/026-uri-minimal-module-diag.patch`,
   `patches/027-spl-omission-diag.patch`,
   `patches/028-standard-minit-heap-reports.patch`,
-  `patches/029-skip-standard-symbols-diag.patch` (all eleven temporary
-  runtime diagnostic instrumentation, intended for removal once startup
-  is validated). No optional PHP features are promised yet.
+  `patches/029-skip-standard-symbols-diag.patch`,
+  `patches/030-skip-standard-file-submodule-diag.patch` (all twelve
+  temporary runtime diagnostic instrumentation, intended for removal
+  once startup is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

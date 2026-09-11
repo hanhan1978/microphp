@@ -1,0 +1,115 @@
+Subject: Add a reversible standard file-submodule lifecycle omission diagnostic
+
+reviews/082 accepted Stage 81 (standard-symbols skip) for hardware
+validation. reviews/084 reported the real hardware transcript
+(reviews/083): with date omitted, standard's function table curated,
+Reflection omitted, uri's lifecycle reduced to a no-op, SPL omitted,
+standard-MINIT telemetry active, and standard-symbols skipped, startup
+advanced through the standard classes and the var, file, browscap, and
+standard_filters submodules -- register_class___PHP_Incomplete_Class
+and register_class_RoundingMode each consumed one 4 KiB heap page, and
+BASIC_MINIT_SUBMODULE(file) alone consumed two 4 KiB heap pages,
+reducing reported headroom from 8,192 bytes to zero. The very next
+operation, BASIC_MINIT_SUBMODULE(user_filters), then failed a 32-byte
+allocation with zero bytes remaining. Standard MINIT, request startup,
+and the embedded script were not reached.
+
+reviews/084 concluded the failure is no longer inside bulk
+standard-symbol registration; the file submodule is the smallest
+currently measured optional unit that recovers useful headroom (its
+MINIT costs exactly 8 KiB), file- and stream-facing PHP functionality
+is outside the current minimum embedded script (count()/strtoupper()
+only) and outside the current no-filesystem milestone, and merely
+skipping user_filters would leave zero bytes of headroom and only move
+the failure to the next allocator request. It also noted
+PHP_MSHUTDOWN_FUNCTION(basic) unconditionally calls
+BASIC_MSHUTDOWN_SUBMODULE(file), so any diagnostic omitting file's
+MINIT must keep its MSHUTDOWN pair consistent.
+
+Added MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE, off by default,
+guarding both BASIC_MINIT_SUBMODULE(file) in PHP_MINIT_FUNCTION(basic)
+and BASIC_MSHUTDOWN_SUBMODULE(file) in PHP_MSHUTDOWN_FUNCTION(basic)
+with the identical macro name, so the two sides cannot go out of sync
+by construction. The MINIT skip emits explicit "before file"/"skipped
+file (diagnostic)"/"after file" markers unconditionally (not gated
+behind MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS), using the same
+"standard MINIT: before file"/"standard MINIT: after file" text
+patches/028's BASIC_MINIT_SUBMODULE macro would already produce, so the
+hardware transcript stays directly comparable whether or not that
+separate telemetry diagnostic is also active. The MSHUTDOWN skip emits
+its own explicit marker. The extern microphp_heap_report() declaration
+needed by both is placed once, at file scope, immediately before
+PHP_MINIT_FUNCTION(basic), so it is visible to both functions
+regardless of which other diagnostic flags are set.
+
+Verified from source, independent of any build: `grep -c
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE ext/standard/basic_functions.c`
+finds all six occurrences (the file-scope guard, its matching #endif,
+the MINIT site's #ifdef/#else/#endif, and the MSHUTDOWN site's
+#ifdef/#else/#endif) using the identical macro name -- there is no
+second name either side could be guarded by, so the pair cannot
+diverge. Counting only actual BASIC_MINIT_SUBMODULE(...)/
+BASIC_MSHUTDOWN_SUBMODULE(...) call-site lines (excluding this
+patch's own explanatory comment, which mentions both names in prose)
+gives 20 MINIT and 10 MSHUTDOWN call sites both before and after this
+patch -- no submodule call was added, removed, or duplicated; only
+file's existing call sites gained a diagnostic bypass.
+
+Nothing else was touched: no file-related source file was removed from
+the build, the curated function table is unchanged, user_filters and
+every other standard submodule remain fully initialized, and the
+diagnostics-off path is byte-for-byte what patches/028 already
+produces (confirmed by re-reading the freshly re-applied source: the
+#else branches are the original BASIC_MINIT_SUBMODULE(file)/
+BASIC_MSHUTDOWN_SUBMODULE(file) lines, unchanged).
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS,
+and MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS switches, which remain active
+for this diagnostic run. Per reviews/084's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -354,0 +355,24 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/084).
++ * reviews/082/084 confirmed the standard-symbols skip (patches/029)
++ * works on hardware and advanced startup through the standard classes
++ * and the var/file/browscap/standard_filters submodules before failing
++ * a 32-byte allocation inside user_filters with zero bytes remaining.
++ * The hardware transcript showed BASIC_MINIT_SUBMODULE(file) alone
++ * consumed two 4 KiB heap pages (reducing headroom from 8,192 bytes to
++ * zero), the single largest recoverable cost measured in that run.
++ * File- and stream-facing PHP functionality is outside the current
++ * minimum embedded script (count()/strtoupper() only) and outside the
++ * current no-filesystem milestone, so this diagnostic skips file's
++ * MINIT/MSHUTDOWN pair together, guarded by the same macro name on both
++ * sides so they cannot go out of sync --
++ * PHP_MSHUTDOWN_FUNCTION(basic) below unconditionally calls
++ * BASIC_MSHUTDOWN_SUBMODULE(file), so leaving MINIT skipped while
++ * MSHUTDOWN still ran would call into a submodule that was never
++ * initialized. Declared here, at file scope, so it is visible to both
++ * PHP_MINIT_FUNCTION(basic) and PHP_MSHUTDOWN_FUNCTION(basic) below
++ * regardless of whether MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS is
++ * also active. See reviews/084-codex-review-stage-081-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE */
++
+@@ -434,0 +459,5 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE
++	microphp_heap_report("standard MINIT: before file");
++	microphp_heap_report("standard MINIT: skipped file (diagnostic)");
++	microphp_heap_report("standard MINIT: after file");
++#else
+@@ -435,0 +465 @@
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE */
+@@ -541,0 +572,3 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE
++	microphp_heap_report("standard MSHUTDOWN: skipped file (diagnostic)");
++#else
+@@ -542,0 +576 @@
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE */
