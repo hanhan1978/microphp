@@ -1,0 +1,183 @@
+Subject: Add reversible fine-grained standard-MINIT heap telemetry
+
+reviews/074 accepted Stage 73 (SPL omission) for hardware validation.
+reviews/076 reported the real hardware transcript (reviews/075): with
+date omitted, standard's function table curated, Reflection omitted,
+uri's lifecycle reduced to a no-op, and SPL omitted, Core, pcre, hash,
+json, random, and minimal uri all completed (uri again with zero heap
+growth). Startup then entered `standard` MINIT with 16,384 bytes
+remaining and failed a 16,384-byte allocation.
+
+reviews/076 concluded that `standard` cannot be omitted -- the embedded
+validation script deliberately requires count() and strtoupper(), and
+the function table is already curated -- but PHP_MINIT_FUNCTION(basic)
+performs many independent startup tasks before returning, and the
+transcript does not yet identify which one requests the failing
+16 KiB block. It explicitly directed adding detailed standard-MINIT
+telemetry only, with no submodule removal in this stage, so the next
+hardware run can pinpoint the exact operation.
+
+Read ext/standard/basic_functions.c's PHP_MINIT_FUNCTION(basic) in
+full: it runs basic_globals_ctor() (NTS; this target has no ZTS),
+register_basic_functions_symbols(), three explicit class registrations
+(__PHP_Incomplete_Class plus its handlers, AssertionError,
+RoundingMode), a long sequence of BASIC_MINIT_SUBMODULE(...) calls (var,
+file, browscap, standard_filters, user_filters, password, image,
+conditionally localeconv/string_intrin/crc32_x86_intrin/base64_intrin,
+crypt, dir, conditionally syslog, array, assert, url_scanner_ex,
+conditionally proc_open, exec, user_streams), and finally six
+php_register_url_stream_wrapper() calls (php, file, conditionally glob,
+data, http, ftp).
+
+Added MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS, off by default:
+
+- Redefines the existing BASIC_MINIT_SUBMODULE(module) macro (used
+  identically by every one of the submodule calls listed above, so
+  instrumenting the macro definition covers all of them without
+  touching any call site) to bracket the submodule's MINIT call with a
+  before/after microphp_heap_report(), stringifying the module name via
+  #module for the phase label. The FAILURE-return path is preserved
+  exactly -- the wrapped block still returns FAILURE immediately if the
+  submodule's own MINIT fails, before the "after" report would print,
+  so a submodule's own MINIT failure remains distinguishable from an
+  allocation failure occurring between two submodules. The
+  diagnostics-off #else branch is the original macro body, unchanged.
+- Adds explicit before/after microphp_heap_report() calls directly in
+  PHP_MINIT_FUNCTION(basic) around basic_globals_ctor(),
+  register_basic_functions_symbols(), each of the three class
+  registrations, and each of the six url-stream-wrapper registrations
+  (the glob registration's reports are nested inside its own existing
+  `#if defined(PHP_WIN32) || defined(HAVE_DIRENT_H)` guard, so they
+  compile only when that wrapper itself does).
+
+All diagnostic labels are fixed compile-time strings or built into a
+96-byte on-stack buffer via snprintf(), matching the existing
+convention in main/main.c and Zend/zend_API.c -- no diagnostic label is
+ever allocated from the PHP heap, so the instrumentation itself cannot
+perturb the very heap budget it measures. No MINIT operation is
+removed, bypassed, or reordered.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+and MICROPHP_DIAG_SKIP_SPL_MODULE switches, which remain active for
+this diagnostic run.
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -301,0 +302,35 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/076).
++ * reviews/072/074 confirmed SPL's omission works on hardware and moves
++ * the next boundary to `standard`'s own MINIT, which fails a
++ * 16,384-byte allocation with only 16,384 bytes remaining.
++ * PHP_MINIT_FUNCTION(basic) below performs many independent startup
++ * tasks before returning; this macro (and the explicit
++ * microphp_heap_report() calls added directly in
++ * PHP_MINIT_FUNCTION(basic)) bracket each one with a before/after heap
++ * reading using the existing microphp_heap_report() reporter, so the
++ * hardware transcript identifies exactly which step requests the
++ * failing allocation. Stringifies `module` via `#module` for the phase
++ * label; uses a fixed 96-byte stack buffer, matching the existing
++ * convention in main/main.c and Zend/zend_API.c -- no diagnostic label
++ * is ever allocated from the PHP heap. Preserves the original
++ * return-FAILURE-on-submodule-MINIT-failure behavior exactly: if
++ * PHP_MINIT(module) fails, the "after" report for that submodule is
++ * never printed, distinguishing a submodule's own MINIT failure from an
++ * allocation failure in code between two submodules. See
++ * reviews/076-codex-review-stage-073-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++#define BASIC_MINIT_SUBMODULE(module) \
++	{ \
++		char microphp_basic_minit_phase_buf[96]; \
++		snprintf(microphp_basic_minit_phase_buf, sizeof(microphp_basic_minit_phase_buf), \
++			"standard MINIT: before %s", #module); \
++		microphp_heap_report(microphp_basic_minit_phase_buf); \
++		if (PHP_MINIT(module)(INIT_FUNC_ARGS_PASSTHRU) != SUCCESS) {\
++			return FAILURE; \
++		} \
++		snprintf(microphp_basic_minit_phase_buf, sizeof(microphp_basic_minit_phase_buf), \
++			"standard MINIT: after %s", #module); \
++		microphp_heap_report(microphp_basic_minit_phase_buf); \
++	}
++#else
+@@ -305,0 +341 @@
++#endif /* MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS */
+@@ -320,0 +357,3 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: before basic_globals_ctor");
++#endif
+@@ -331,0 +371,5 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after basic_globals_ctor");
++
++	microphp_heap_report("standard MINIT: before register_basic_functions_symbols");
++#endif
+@@ -334,0 +379,6 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after register_basic_functions_symbols");
++
++	microphp_heap_report("standard MINIT: before register_class___PHP_Incomplete_Class");
++#endif
++
+@@ -337,0 +388,6 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after register_class___PHP_Incomplete_Class");
++
++	microphp_heap_report("standard MINIT: before register_class_AssertionError");
++#endif
++
+@@ -339,0 +396,6 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after register_class_AssertionError");
++
++	microphp_heap_report("standard MINIT: before register_class_RoundingMode");
++#endif
++
+@@ -341,0 +404,4 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after register_class_RoundingMode");
++#endif
++
+@@ -381,0 +448,3 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: before url_stream_wrapper php");
++#endif
+@@ -382,0 +452,5 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after url_stream_wrapper php");
++
++	microphp_heap_report("standard MINIT: before url_stream_wrapper file");
++#endif
+@@ -383,0 +458,3 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after url_stream_wrapper file");
++#endif
+@@ -384,0 +462,3 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: before url_stream_wrapper glob");
++#endif
+@@ -385,0 +466,6 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after url_stream_wrapper glob");
++#endif
++#endif
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: before url_stream_wrapper data");
+@@ -387,0 +474,5 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after url_stream_wrapper data");
++
++	microphp_heap_report("standard MINIT: before url_stream_wrapper http");
++#endif
+@@ -388,0 +480,5 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after url_stream_wrapper http");
++
++	microphp_heap_report("standard MINIT: before url_stream_wrapper ftp");
++#endif
+@@ -389,0 +486,3 @@
++#ifdef MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
++	microphp_heap_report("standard MINIT: after url_stream_wrapper ftp");
++#endif
