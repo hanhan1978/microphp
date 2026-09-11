@@ -25,3 +25,4 @@
 024-date-and-curated-standard-diag.patch
 025-reflection-omission-diag.patch
 026-uri-minimal-module-diag.patch
+027-spl-omission-diag.patch

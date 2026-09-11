@@ -1,0 +1,77 @@
+Subject: Add a reversible SPL-module omission diagnostic
+
+reviews/070 accepted Stage 69 (minimal uri lifecycle) for hardware
+validation. reviews/072 reported the real hardware transcript
+(reviews/071): with date omitted, standard's function table curated,
+Reflection omitted, and uri's lifecycle reduced to a
+dependency-preserving no-op, Core, pcre, hash, json, and random's
+MINITs all completed exactly as in reviews/068's table, and uri MINIT
+completed with zero heap growth. Startup then entered SPL MINIT with
+12,288 bytes remaining and failed an 88-byte allocation -- the next
+exact boundary.
+
+reviews/072 confirmed SPL's registered name is "SPL" (read directly
+from ext/spl/php_spl.c's spl_module_entry literal, which declares one
+dependency of its own, ZEND_MOD_REQUIRED("json"), i.e. SPL depends on
+json, not the reverse). Grepped every retained extension for
+ZEND_MOD_REQUIRED("SPL")/ZEND_MOD_OPTIONAL("SPL") and found none; the
+real dependents of SPL in the wider php-src tree (PDO, SNMP, mysqli,
+SimpleXML, Phar, and session's optional integration) are all absent
+from php_builtin_extensions[] and not compiled into this firmware.
+reviews/072 also confirmed the embedded test script uses arrays,
+foreach, functions, closures, and exceptions only as core
+language/runtime facilities, instantiating or calling no SPL class,
+interface, iterator, or function, so omitting SPL's entire module
+registration is a safe, targeted next diagnostic.
+
+Added MICROPHP_DIAG_SKIP_SPL_MODULE to main/main.c's
+php_register_extensions(), structurally identical to the existing
+MICROPHP_DIAG_SKIP_DATE_MODULE/MICROPHP_DIAG_SKIP_REFLECTION_MODULE
+blocks -- same narrow iteration pattern, no change to SPL's own
+generated function/class tables or MINIT implementation. Kept the
+minimal uri module diagnostic (patches/026) and every other diagnostic
+active; no other module was touched.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, and
+MICROPHP_DIAG_MINIMAL_URI_MODULE switches, which remain active for this
+diagnostic run.
+
+--- a/main/main.c
++++ b/main/main.c
+@@ -2185 +2185,22 @@
+- * reviews/065-reflection-omission.md. */
++ * reviews/065-reflection-omission.md.
++ *
++ * MICROPHP_DIAG_SKIP_SPL_MODULE (reviews/072): with date omitted,
++ * standard's function table curated, Reflection omitted, and uri's
++ * lifecycle reduced to a dependency-preserving no-op, the hardware
++ * transcript showed Core, pcre, hash, json, random, and uri all
++ * completing (uri with zero heap growth), then `SPL` starting with only
++ * 12,288 bytes remaining and failing an 88-byte allocation. The module
++ * name is `"SPL"` (confirmed by reading ext/spl/php_spl.c's
++ * spl_module_entry literal directly). That literal declares one
++ * dependency of its own, `ZEND_MOD_REQUIRED("json")` (SPL depends on
++ * json, not the reverse), and `grep` across every retained extension
++ * found no `ZEND_MOD_REQUIRED("SPL")`/`ZEND_MOD_OPTIONAL("SPL")`
++ * anywhere (SPL's real dependents -- PDO, SNMP, mysqli, SimpleXML, Phar,
++ * and session's optional integration -- are not compiled into this
++ * firmware). The current embedded test script uses arrays, foreach,
++ * functions, closures, and exceptions only as core language facilities;
++ * it instantiates or calls no SPL class, interface, iterator, or
++ * function, so skipping SPL's entire module registration (same narrow
++ * pattern as date/Reflection, not a change to SPL's own generated
++ * tables or MINIT implementation) is a safe, targeted next diagnostic.
++ * See reviews/072-codex-review-stage-069-hardware.md. */
+@@ -2206,0 +2228,9 @@
++				snprintf(microphp_phase_buf, sizeof(microphp_phase_buf),
++					"register_extensions: skipped %s (diagnostic)", (*ptr)->name);
++				microphp_heap_report(microphp_phase_buf);
++				ptr++;
++				continue;
++			}
++#endif
++#ifdef MICROPHP_DIAG_SKIP_SPL_MODULE
++			if (strcmp((*ptr)->name, "SPL") == 0) {

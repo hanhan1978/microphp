@@ -1193,34 +1193,31 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W eight times (Stages 45, 47, 49, the Stage 52 build verified in Stage
+  W nine times (Stages 45, 47, 49, the Stage 52 build verified in Stage
   53/54, the Stage 55 build verified in Stage 56/57, the Stage 58 build
   verified in Stage 59/60, the Stage 61 build verified in Stage 62-64,
-  and the Stage 65 build verified in Stage 66-68). The original `Core`
-  MINIT allocator panic is resolved on real hardware, and startup now
-  advances well past it: with `date` omitted, `ext/standard`'s function
-  table curated down from ~700 entries to the two the embedded script
-  needs, and `Reflection` omitted, `Core`, `pcre`, `hash`, `json`, and
-  `random`'s MINITs all complete in turn exactly as before, moving the
-  boundary to `uri`'s own MINIT (which fails a 256-byte allocation with
-  only 12,288 bytes remaining). `ext/standard/basic_functions.c`
-  declares `ZEND_MOD_REQUIRED("uri")`, so `uri` cannot be omitted the
-  same way as `date`/`Reflection`; Stage 69 instead adds a
-  dependency-verified minimal-lifecycle diagnostic that keeps a module
-  named `uri` registered (satisfying `standard`'s required dependency)
-  while its MINIT/MSHUTDOWN become the smallest safe no-op for this
-  embedded test — class registration, object handlers, and the
-  persistent parser table are never populated, and MSHUTDOWN is likewise
-  a no-op so it cannot destroy that uninitialized table. `uri`'s RINIT
-  and post-deactivate callbacks needed no change: with `HAVE_LEXBOR`
-  undefined in this pinned tree, both were already unconditional no-ops.
-  This is the next, not-yet-observed-on-hardware target. The pre-Core
-  heap picture remains fully reconciled (`zend_startup()` 151,552 bytes;
-  PHP-core plus Zend ini-entry registration 147,456 bytes; internal
-  extension registration culminating in `standard` 86,016 bytes, now
-  curated). Source execution and a validated device interaction model
-  remain unverified.
-- 26 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  the Stage 65 build verified in Stage 66-68, and the Stage 69 build
+  verified in Stage 70-72). The original `Core` MINIT allocator panic is
+  resolved on real hardware, and startup now advances well past it: with
+  `date` omitted, `ext/standard`'s function table curated down from ~700
+  entries to the two the embedded script needs, `Reflection` omitted,
+  and `uri`'s lifecycle reduced to a dependency-preserving no-op (Stage
+  69, confirmed on hardware to complete with zero heap growth), `Core`,
+  `pcre`, `hash`, `json`, `random`, and `uri`'s MINITs all complete in
+  turn, moving the boundary to `SPL`'s own MINIT (which fails an
+  88-byte allocation with only 12,288 bytes remaining). No retained
+  module declares a dependency on SPL (SPL itself only requires `json`),
+  and SPL's real dependents — PDO, SNMP, mysqli, SimpleXML, Phar, and
+  session's optional integration — are not compiled into this firmware,
+  so Stage 73 adds a dependency-verified whole-module omission
+  diagnostic for SPL, matching the same registration-skip pattern
+  already used for `date` and `Reflection`. This is the next,
+  not-yet-observed-on-hardware target. The pre-Core heap picture remains
+  fully reconciled (`zend_startup()` 151,552 bytes; PHP-core plus Zend
+  ini-entry registration 147,456 bytes; internal extension registration
+  culminating in `standard` 86,016 bytes, now curated). Source execution
+  and a validated device interaction model remain unverified.
+- 27 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1245,7 +1242,8 @@
   `patches/023-ini-split-and-standard-diag.patch`,
   `patches/024-date-and-curated-standard-diag.patch`,
   `patches/025-reflection-omission-diag.patch`,
-  `patches/026-uri-minimal-module-diag.patch` (all eight temporary
+  `patches/026-uri-minimal-module-diag.patch`,
+  `patches/027-spl-omission-diag.patch` (all nine temporary
   runtime diagnostic instrumentation, intended for removal once startup
   is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
