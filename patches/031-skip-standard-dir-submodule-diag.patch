@@ -1,0 +1,129 @@
+Subject: Add a reversible standard directory-submodule lifecycle omission diagnostic
+
+reviews/086 accepted Stage 85 (file-submodule lifecycle omission) for
+hardware validation. reviews/088 reported the real hardware transcript
+(reviews/087): with the file submodule's MINIT/MSHUTDOWN pair skipped,
+the "standard MINIT: skipped file (diagnostic)" marker retained the
+predicted 8 KiB of headroom, and user_filters (the prior boundary) then
+completed after consuming one 4 KiB page. Startup continued through
+password, image, and crypt without heap growth, then dir consumed the
+final 4 KiB heap page (headroom fell from 4,096 bytes to zero), and
+array, assert, url_scanner_ex, and exec completed without further
+growth. The final line was "standard MINIT: before user_streams" with
+no matching after marker, allocator diagnostic, or runtime marker
+during the 60-second capture.
+
+reviews/088 concluded skipping only user_streams would leave zero
+reported headroom for its own allocation, so dir -- the smallest
+currently measured optional unit that recovers useful headroom, at
+exactly 4 KiB -- is the next targeted omission. Directory- and
+filesystem-facing PHP functionality is outside the current
+count()/strtoupper() validation script and the no-filesystem milestone.
+It also identified that dir has a second lifecycle call,
+BASIC_RINIT_SUBMODULE(dir) in PHP_RINIT_FUNCTION(basic), with no
+MSHUTDOWN or RSHUTDOWN hook -- confirmed by grep, which finds exactly
+these two SUBMODULE(dir) call sites in the whole file and no others --
+so any diagnostic omitting dir's MINIT must keep its RINIT pair
+consistent, or request startup would initialize a submodule whose class
+and symbols were never registered.
+
+Added MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE, off by default,
+guarding both BASIC_MINIT_SUBMODULE(dir) in PHP_MINIT_FUNCTION(basic)
+and BASIC_RINIT_SUBMODULE(dir) in PHP_RINIT_FUNCTION(basic) with the
+identical macro name, matching the same MINIT/lifecycle-pair pattern
+patches/030 already established for file (there, the paired call was
+MSHUTDOWN; here it is RINIT). The MINIT skip emits explicit
+"before"/"skipped"/"after" markers unconditionally (not gated behind
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS), using the same "standard
+MINIT: before dir"/"standard MINIT: after dir" text patches/028's
+BASIC_MINIT_SUBMODULE macro would already produce, so the transcript
+stays directly comparable. The RINIT skip emits its own explicit
+marker. The extern microphp_heap_report() declaration this diagnostic
+needs is placed once, at file scope, immediately before
+PHP_MINIT_FUNCTION(basic) (alongside, but independent of,
+patches/030's own file-scope extern for
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE), so it is visible to both
+PHP_MINIT_FUNCTION(basic) and PHP_RINIT_FUNCTION(basic) regardless of
+which other diagnostic flags are set.
+
+Verified from source, independent of any build: `grep -c
+MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE ext/standard/basic_functions.c`
+finds all six occurrences (the file-scope guard and its matching
+#endif, the MINIT site's #ifdef/#else/#endif, and the RINIT site's
+#ifdef/#else/#endif) using the identical macro name, so the pair cannot
+diverge. `grep -n 'SUBMODULE(dir)'` confirms both of dir's real call
+sites (line 523's BASIC_MINIT_SUBMODULE(dir), inside the new
+#ifdef/#else block, and line 650's BASIC_RINIT_SUBMODULE(dir), also
+inside its own #ifdef/#else block) are guarded, with no third,
+unguarded dir lifecycle site anywhere in the file. Counting only actual
+BASIC_MINIT_SUBMODULE(...)/BASIC_RINIT_SUBMODULE(...) call-site lines
+(excluding this patch's own explanatory comment, which mentions both
+macro names in prose) gives 20 MINIT and 2 RINIT call sites both before
+and after this patch -- no submodule call was added, removed, or
+duplicated; only dir's two existing call sites gained a diagnostic
+bypass.
+
+Nothing else was touched: user_streams remains fully initialized, the
+curated function table and every other standard submodule are
+unchanged, no directory-related source file was removed from the
+build, and the diagnostics-off path is byte-for-byte what patches/030
+already produces (confirmed by re-reading the freshly re-applied
+source: the #else branches are the original
+BASIC_MINIT_SUBMODULE(dir)/BASIC_RINIT_SUBMODULE(dir) lines,
+unchanged).
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS,
+MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS, and
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE switches, which remain
+active for this diagnostic run. Per reviews/088's explicit instruction,
+no hardware flash was performed in this implementation stage.
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -378,0 +379,28 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/088).
++ * reviews/086/088 confirmed the file-submodule lifecycle omission
++ * (patches/030) works on hardware and recovered exactly the predicted
++ * 8 KiB: user_filters (the prior boundary) then completed, and startup
++ * advanced through password, image, crypt, dir, array, assert,
++ * url_scanner_ex, and exec before stopping at an unmatched
++ * "before user_streams" marker with zero bytes of reported headroom.
++ * BASIC_MINIT_SUBMODULE(dir) alone consumed the final 4 KiB heap page
++ * measured in that run, the smallest currently measured optional unit
++ * that provides useful headroom. Directory- and filesystem-facing PHP
++ * functionality is outside the current count()/strtoupper() validation
++ * script and the no-filesystem milestone. dir also has
++ * BASIC_RINIT_SUBMODULE(dir) in PHP_RINIT_FUNCTION(basic) below, with
++ * no MSHUTDOWN or RSHUTDOWN hook (confirmed: `grep -n
++ * "SUBMODULE(dir)" ext/standard/basic_functions.c` finds exactly these
++ * two call sites and no others). This diagnostic skips dir's
++ * MINIT/RINIT pair together, guarded by the same macro name on both
++ * sides so they cannot go out of sync -- otherwise request startup
++ * would initialize a submodule whose class and symbols were never
++ * registered. Declared here, at file scope, so it is visible to both
++ * PHP_MINIT_FUNCTION(basic) and PHP_RINIT_FUNCTION(basic) below
++ * regardless of whether MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS or
++ * MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE is also active. See
++ * reviews/088-codex-review-stage-085-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE */
++
+@@ -489,0 +518,5 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE
++	microphp_heap_report("standard MINIT: before dir");
++	microphp_heap_report("standard MINIT: skipped dir (diagnostic)");
++	microphp_heap_report("standard MINIT: after dir");
++#else
+@@ -490,0 +524 @@
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE */
+@@ -612,0 +647,3 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE
++	microphp_heap_report("standard RINIT: skipped dir (diagnostic)");
++#else
+@@ -613,0 +651 @@
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE */

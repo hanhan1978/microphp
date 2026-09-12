@@ -29,3 +29,4 @@
 028-standard-minit-heap-reports.patch
 029-skip-standard-symbols-diag.patch
 030-skip-standard-file-submodule-diag.patch
+031-skip-standard-dir-submodule-diag.patch
