@@ -1193,44 +1193,48 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W thirteen times (Stages 45, 47, 49, the Stage 52 build verified in
+  W fourteen times (Stages 45, 47, 49, the Stage 52 build verified in
   Stage 53/54, the Stage 55 build verified in Stage 56/57, the Stage 58
   build verified in Stage 59/60, the Stage 61 build verified in Stage
   62-64, the Stage 65 build verified in Stage 66-68, the Stage 69 build
   verified in Stage 70-72, the Stage 73 build verified in Stage 74-76,
   the Stage 77 build verified in Stage 78-80, the Stage 81 build
-  verified in Stage 82-84, and the Stage 85 build verified in Stage
-  86-88). The original `Core` MINIT allocator panic is resolved on real
-  hardware, and startup now advances well past it: with `date` omitted,
-  `ext/standard`'s function table curated down from ~700 entries to the
-  two the embedded script needs, `Reflection` omitted, `uri`'s
-  lifecycle reduced to a dependency-preserving no-op, `SPL` omitted,
-  `ext/standard`'s bulk userland-symbol registration skipped, and the
-  `file` submodule's MINIT/MSHUTDOWN pair skipped (Stage 85, confirmed
-  on hardware to recover exactly the predicted 8 KiB and resolve the
-  prior `user_filters` boundary), `Core`, `pcre`, `hash`, `json`,
-  `random`, and `uri`'s MINITs all complete in turn (`uri` again with
-  zero heap growth), and standard MINIT now advances through
-  `user_filters`, `password`, `image`, `crypt`, `dir`, `array`,
-  `assert`, `url_scanner_ex`, and `exec` before stopping at an unmatched
-  `"standard MINIT: before user_streams"` marker with zero bytes of
-  reported headroom (reviews/088). `BASIC_MINIT_SUBMODULE(dir)` alone
-  consumed the final 4 KiB heap page measured in that run — the
-  smallest currently measured optional unit that still recovers useful
-  headroom — and directory/filesystem functionality is outside both the
-  current minimum embedded script and the no-filesystem milestone, so
-  Stage 89 adds a dependency-verified diagnostic that skips `dir`'s
-  MINIT/RINIT pair together (guarded by one shared macro name so the
-  pair cannot go out of sync), leaving `user_streams` and every other
-  class, submodule, and URL wrapper untouched. This is the next,
-  not-yet-observed-on-hardware target — per reviews/088's own
-  instruction, Stage 89 is a build-only implementation stage with no
+  verified in Stage 82-84, the Stage 85 build verified in Stage 86-88,
+  and the Stage 89 build verified in Stage 90-92). The original `Core`
+  MINIT allocator panic is resolved on real hardware, and **module
+  startup now completes end to end for the first time on real
+  hardware**: with `date` omitted, `ext/standard`'s function table
+  curated, `Reflection` omitted, `uri`'s lifecycle reduced to a
+  dependency-preserving no-op, `SPL` omitted, `ext/standard`'s bulk
+  userland-symbol registration skipped, and the `file` and `dir`
+  submodules' lifecycles skipped (Stage 89, confirmed on hardware to
+  recover exactly the predicted 4 KiB and resolve the prior
+  `user_streams` boundary — `user_streams` itself and all five URL
+  stream-wrapper registrations then completed), `standard`'s MINIT
+  completes, followed by `zend_startup_modules`,
+  `zend_finalize_system_id`/`module_initialized`, `zend_post_startup`,
+  and embed MINIT (reviews/092). The new boundary moved from
+  module-startup into `php_request_startup()` itself: the hardware
+  transcript's final line was `"embed_init: RINIT
+  (php_request_startup)..."` with zero reported heap headroom and no
+  further marker during a 60-second capture. Because the exact
+  request-startup operation responsible is not yet identified, Stage 93
+  adds telemetry-only instrumentation (no skip) bracketing every
+  allocation-relevant phase of `php_request_startup()` —
+  `zend_interned_strings_activate()`, `php_output_activate()`,
+  `zend_activate()`, `sapi_activate()`, timeout setup (branch-labeled),
+  response-header init, output-buffering init, `php_hash_environment()`,
+  and `zend_activate_modules()`, plus entry/success/zend_catch-failure
+  markers — confirmed by diff to contain zero removed lines, so no
+  request-startup operation is skipped, bypassed, or reordered. This is
+  the next, not-yet-observed-on-hardware target — per reviews/092's own
+  instruction, Stage 93 is a build-only implementation stage with no
   hardware flash. The pre-Core heap picture remains fully reconciled
   (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
   registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source execution
   and a validated device interaction model remain unverified.
-- 31 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 32 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1260,7 +1264,8 @@
   `patches/028-standard-minit-heap-reports.patch`,
   `patches/029-skip-standard-symbols-diag.patch`,
   `patches/030-skip-standard-file-submodule-diag.patch`,
-  `patches/031-skip-standard-dir-submodule-diag.patch` (all thirteen
+  `patches/031-skip-standard-dir-submodule-diag.patch`,
+  `patches/032-request-startup-heap-reports.patch` (all fourteen
   temporary runtime diagnostic instrumentation, intended for removal
   once startup is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.

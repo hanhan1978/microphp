@@ -1,0 +1,180 @@
+Subject: Add reversible fine-grained request-startup heap telemetry
+
+reviews/090 accepted Stage 89 (directory-submodule lifecycle omission)
+for hardware validation. reviews/092 reported the real hardware
+transcript (reviews/091): the directory-submodule omission resolved
+the user_streams boundary, and the standard module, zend_startup_modules,
+zend_finalize_system_id/module_initialized, zend_post_startup, and
+embed MINIT all completed for the first time on the Pico 2 W. The
+transcript's final line was "embed_init: RINIT (php_request_startup)"
+with zero reported heap headroom and no further marker during a
+60-second capture.
+
+reviews/092 explicitly concluded the module-startup investigation is
+complete and that the current evidence does not identify which
+request-startup operation stops -- php_request_startup() begins with
+zend_interned_strings_activate(), then initializes output, the
+executor, SAPI request state, environment variables, and module RINIT
+hooks, and removing another feature before localizing this path would
+be speculative. It directed adding fine-grained telemetry only (no
+skip), mirroring the same approach patches/028 already took for
+PHP_MINIT_FUNCTION(basic).
+
+Read php_request_startup() in main/main.c in full: it calls
+zend_interned_strings_activate() unconditionally, then inside a
+zend_try/zend_catch block calls php_output_activate(), zend_activate(),
+sapi_activate(), a two-branch zend_set_timeout() call keyed on
+PG(max_input_time), an expose_php response-header block, a three-way
+output-buffering setup (output_handler / output_buffering /
+implicit_flush), php_hash_environment(), and zend_activate_modules(),
+setting PG(modules_activated)=1 on success or retval=FAILURE in
+zend_catch on a bailout.
+
+Added MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS, off by default,
+bracketing every one of reviews/092's eight required phases with a
+before/after microphp_heap_report(): zend_interned_strings_activate(),
+php_output_activate(), zend_activate(), sapi_activate(), timeout setup
+(with the report text itself identifying which of the two branches
+ran, e.g. "(branch: max_input_time)" vs "(branch: timeout_seconds)"),
+response-header init and output-buffering init as two separate named
+phases bracketing their respective existing if/if-else blocks without
+adding or restructuring any branch inside them, php_hash_environment(),
+and zend_activate_modules(). Also added an "entry" marker at function
+start, a "success exit" marker as the last statement inside the
+zend_try block (reached only if the block runs to completion without a
+bailout), and a "zend_catch (failure)" marker inside the zend_catch
+block. No operation is skipped, bypassed, or reordered -- confirmed
+directly from the diff: it contains zero removed lines, only new
+#ifdef-guarded microphp_heap_report() calls interleaved between the
+unchanged original statements.
+
+The existing extern void microphp_heap_report(const char *phase); near
+php_register_extensions() (from patches/020/024) is declared later in
+the file than php_request_startup(), so a second, self-sufficient
+extern declaration for this diagnostic is added at file scope
+immediately before php_request_startup(), guarded by the same
+MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS flag -- visible regardless
+of which other MICROPHP_DIAG_* switches are also set.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS,
+MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS,
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE, and
+MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE switches, which remain active
+for this diagnostic run. Per reviews/092's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/main/main.c
++++ b/main/main.c
+@@ -1870,0 +1871,24 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/092).
++ * reviews/090/092 confirmed the directory-submodule lifecycle omission
++ * (patches/031) works on hardware and resolved the user_streams
++ * boundary: standard MINIT, zend_startup_modules,
++ * zend_finalize_system_id/module_initialized, zend_post_startup, and
++ * embed MINIT all completed for the first time on the Pico 2 W. The
++ * transcript's final line was "embed_init: RINIT (php_request_startup)"
++ * with zero reported heap headroom and no further marker during a
++ * 60-second capture -- the new boundary is somewhere inside
++ * php_request_startup() below, but the current evidence does not
++ * identify which operation stops. This diagnostic adds telemetry only,
++ * bracketing every allocation-relevant phase with a before/after
++ * microphp_heap_report(); it does not skip, bypass, or reorder any
++ * request-startup operation. Declared here, at file scope, so it is
++ * visible to php_request_startup() below -- this function is defined
++ * earlier in the file than the existing microphp_heap_report() extern
++ * declaration near php_register_extensions(), so a separate,
++ * self-sufficient declaration is needed here regardless of which other
++ * MICROPHP_DIAG_* flags are also set. See
++ * reviews/092-codex-review-stage-089-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++#endif /* MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS */
++
+@@ -1875,0 +1900,5 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++	microphp_heap_report("request RINIT: entry");
++
++	microphp_heap_report("request RINIT: before zend_interned_strings_activate");
++#endif
+@@ -1876,0 +1906,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++	microphp_heap_report("request RINIT: after zend_interned_strings_activate");
++#endif
+@@ -1896,0 +1929,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: before php_output_activate");
++#endif
+@@ -1897,0 +1933,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: after php_output_activate");
++#endif
+@@ -1904,0 +1943,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: before zend_activate");
++#endif
+@@ -1905,0 +1947,5 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: after zend_activate");
++
++		microphp_heap_report("request RINIT: before sapi_activate");
++#endif
+@@ -1906,0 +1953,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: after sapi_activate");
++#endif
+@@ -1912,0 +1962,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++			microphp_heap_report("request RINIT: before timeout setup (branch: timeout_seconds)");
++#endif
+@@ -1913,0 +1966,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++			microphp_heap_report("request RINIT: after timeout setup (branch: timeout_seconds)");
++#endif
+@@ -1914,0 +1970,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++			microphp_heap_report("request RINIT: before timeout setup (branch: max_input_time)");
++#endif
+@@ -1915,0 +1974,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++			microphp_heap_report("request RINIT: after timeout setup (branch: max_input_time)");
++#endif
+@@ -1922,0 +1984,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: before response header init");
++#endif
+@@ -1925,0 +1990,2 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: after response header init");
+@@ -1926,0 +1993,2 @@
++		microphp_heap_report("request RINIT: before output buffering init");
++#endif
+@@ -1937,0 +2006,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: after output buffering init");
++#endif
+@@ -1941,0 +2013,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: before php_hash_environment");
++#endif
+@@ -1942,0 +2017,5 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: after php_hash_environment");
++
++		microphp_heap_report("request RINIT: before zend_activate_modules");
++#endif
+@@ -1943,0 +2023,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: after zend_activate_modules");
++#endif
+@@ -1944,0 +2027,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: success exit");
++#endif
+@@ -1946,0 +2032,3 @@
++#ifdef MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS
++		microphp_heap_report("request RINIT: zend_catch (failure)");
++#endif

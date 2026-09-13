@@ -30,3 +30,4 @@
 029-skip-standard-symbols-diag.patch
 030-skip-standard-file-submodule-diag.patch
 031-skip-standard-dir-submodule-diag.patch
+032-request-startup-heap-reports.patch
