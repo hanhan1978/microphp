@@ -1,0 +1,153 @@
+Subject: Add reversible fine-grained zend_activate heap telemetry
+
+reviews/094 accepted Stage 93 (request-startup heap telemetry) for
+hardware validation. reviews/096 reported the real hardware transcript
+(reviews/095): picotool v2.3.1 successfully loaded the UF2 in BOOTSEL
+mode, all configured module MINITs completed as in Stage 89,
+"request RINIT: entry" appeared, and zend_interned_strings_activate()
+and php_output_activate() both completed with zero heap-page growth.
+The final complete phase marker was "request RINIT: before
+zend_activate"; no matching after marker, catch marker, allocator
+diagnostic, or runtime marker followed during the 60-second capture.
+
+reviews/096 identified zend_activate() as itself a compound phase
+(gc_reset(), init_compiler(), init_executor(), startup_scanner(), an
+optional map-pointer clearing block, zend_reset_internal_run_time_cache(),
+and zend_observer_activate()), noted the present transcript does not
+establish which of those operations requires the first unavailable
+allocation, and explicitly ruled out skipping zend_activate() itself
+since compiler and executor request state are required to evaluate the
+embedded PHP script. It directed adding telemetry only (no skip,
+reorder, or alteration of any activation operation), mirroring the
+same approach patches/028 and patches/032 already took for
+PHP_MINIT_FUNCTION(basic) and php_request_startup().
+
+Read zend_activate() in Zend/zend.c in full: after an optional ZTS-only
+virtual_cwd_activate() call, it runs gc_reset(), init_compiler(),
+init_executor(), startup_scanner(), a conditional map-pointer clearing
+block guarded by `if (CG(map_ptr_last))`, zend_reset_internal_run_time_cache(),
+and zend_observer_activate(), with no return value and no error path.
+
+Added MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS, off by default,
+bracketing every one of reviews/096's seven required phases with a
+before/after microphp_heap_report(): gc_reset(), init_compiler(),
+init_executor(), startup_scanner(), the map-pointer clearing block,
+zend_reset_internal_run_time_cache(), and zend_observer_activate().
+For the map-pointer clearing block, the diagnostic independently
+re-evaluates CG(map_ptr_last) into a diagnostic-only local boolean
+inside a wrapping scope block, and reports "(branch: taken)" or
+"(branch: skipped)" accordingly, with the "after" report only emitted
+when the branch was actually taken -- the original
+`if (CG(map_ptr_last)) { memset(...); }` statement itself is completely
+untouched, textually identical in both configurations; no else clause
+or other restructuring was added to it. Also added "entry" and
+"success exit" markers bracketing the whole function.
+
+The existing extern void microphp_heap_report(const char *phase);
+declarations in main/main.c and ext/standard/basic_functions.c are not
+visible to Zend/zend.c (a separate translation unit), and this is the
+first diagnostic patch touching this file, so a new, self-sufficient
+extern declaration is added at file scope immediately before
+zend_activate(), guarded by the same flag.
+
+Verified directly from the diff: it contains zero removed lines --
+every changed hunk is a pure addition of #ifdef-guarded
+microphp_heap_report() calls (and, for the map-pointer block, one
+diagnostic-only wrapping scope and local variable) interleaved between
+the original, unchanged statements. No zend_activate() operation is
+removed, made conditional, or reordered.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS,
+MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS,
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE,
+MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE, and
+MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS switches, which remain
+active for this diagnostic run. Per reviews/096's explicit instruction,
+no hardware flash was performed in this implementation stage.
+
+--- a/Zend/zend.c
++++ b/Zend/zend.c
+@@ -1320,0 +1321,22 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/096).
++ * reviews/094/096 confirmed the request-startup telemetry (patches/032)
++ * works on hardware: zend_interned_strings_activate() and
++ * php_output_activate() both completed with zero heap-page growth, and
++ * the final complete marker was "request RINIT: before zend_activate" --
++ * no matching after marker, catch marker, allocator diagnostic, or
++ * runtime marker followed during a 60-second capture. zend_activate()
++ * is itself a compound phase (gc_reset(), init_compiler(),
++ * init_executor(), startup_scanner(), an optional map-pointer clearing
++ * block, zend_reset_internal_run_time_cache(), and
++ * zend_observer_activate()); the review directed telemetry only (no
++ * skip, since compiler/executor request state is required to evaluate
++ * the embedded script), bracketing every one of these operations with
++ * a before/after microphp_heap_report(). Declared here, at file scope,
++ * so it is visible to zend_activate() below regardless of which other
++ * MICROPHP_DIAG_* flags are also set -- this is the first diagnostic
++ * patch touching Zend/zend.c, so no earlier declaration exists in this
++ * file to reuse. See reviews/096-codex-review-stage-093-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++#endif /* MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS */
++
+@@ -1322,0 +1345,3 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++	microphp_heap_report("zend_activate: entry");
++#endif
+@@ -1325,0 +1351,3 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++	microphp_heap_report("zend_activate: before gc_reset");
++#endif
+@@ -1326,0 +1355,5 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++	microphp_heap_report("zend_activate: after gc_reset");
++
++	microphp_heap_report("zend_activate: before init_compiler");
++#endif
+@@ -1327,0 +1361,5 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++	microphp_heap_report("zend_activate: after init_compiler");
++
++	microphp_heap_report("zend_activate: before init_executor");
++#endif
+@@ -1328,0 +1367,5 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++	microphp_heap_report("zend_activate: after init_executor");
++
++	microphp_heap_report("zend_activate: before startup_scanner");
++#endif
+@@ -1329,0 +1373,9 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++	microphp_heap_report("zend_activate: after startup_scanner");
++
++	{
++		bool microphp_zend_activate_map_ptr_branch_taken = CG(map_ptr_last) != 0;
++		microphp_heap_report(microphp_zend_activate_map_ptr_branch_taken
++			? "zend_activate: before map_ptr_last clear (branch: taken)"
++			: "zend_activate: map_ptr_last clear (branch: skipped)");
++#endif
+@@ -1332,0 +1385,8 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++		if (microphp_zend_activate_map_ptr_branch_taken) {
++			microphp_heap_report("zend_activate: after map_ptr_last clear (branch: taken)");
++		}
++	}
++
++	microphp_heap_report("zend_activate: before zend_reset_internal_run_time_cache");
++#endif
+@@ -1333,0 +1394,5 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++	microphp_heap_report("zend_activate: after zend_reset_internal_run_time_cache");
++
++	microphp_heap_report("zend_activate: before zend_observer_activate");
++#endif
+@@ -1334,0 +1400,5 @@
++#ifdef MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS
++	microphp_heap_report("zend_activate: after zend_observer_activate");
++
++	microphp_heap_report("zend_activate: success exit");
++#endif

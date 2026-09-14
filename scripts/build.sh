@@ -35,12 +35,12 @@ case "$stage" in
         # reviews/038-link-reachability-baseline.md.
         # MICROPHP_DIAG_CFLAGS: an optional, empty-by-default hook for
         # temporary, reversible pre-Core heap diagnostic experiments. The
-        # current proven/candidate combination (reviews/092) is:
-        # MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_DATE_MODULE=1 -DMICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS=1 -DMICROPHP_DIAG_SKIP_REFLECTION_MODULE=1 -DMICROPHP_DIAG_MINIMAL_URI_MODULE=1 -DMICROPHP_DIAG_SKIP_SPL_MODULE=1 -DMICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS=1 -DMICROPHP_DIAG_SKIP_STANDARD_SYMBOLS=1 -DMICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE=1 -DMICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE=1 -DMICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS=1"
-        # (see main/main.c, ext/standard/basic_functions.c, and
-        # ext/uri/php_uri.c for the matching #ifdefs). Unset or empty
-        # reproduces the normal build exactly; never set by this script
-        # itself. See
+        # current proven/candidate combination (reviews/096) is:
+        # MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_DATE_MODULE=1 -DMICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS=1 -DMICROPHP_DIAG_SKIP_REFLECTION_MODULE=1 -DMICROPHP_DIAG_MINIMAL_URI_MODULE=1 -DMICROPHP_DIAG_SKIP_SPL_MODULE=1 -DMICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS=1 -DMICROPHP_DIAG_SKIP_STANDARD_SYMBOLS=1 -DMICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE=1 -DMICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE=1 -DMICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS=1 -DMICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS=1"
+        # (see main/main.c, ext/standard/basic_functions.c,
+        # ext/uri/php_uri.c, and Zend/zend.c for the matching #ifdefs).
+        # Unset or empty reproduces the normal build exactly; never set
+        # by this script itself. See
         # reviews/057-codex-review-pre-core-hardware-accounting.md,
         # reviews/058-ini-and-standard-ab-experiments.md,
         # reviews/061-date-omission-and-curated-standard.md,
@@ -50,8 +50,9 @@ case "$stage" in
         # reviews/076-codex-review-stage-073-hardware.md,
         # reviews/080-codex-review-stage-077-hardware.md,
         # reviews/084-codex-review-stage-081-hardware.md,
-        # reviews/088-codex-review-stage-085-hardware.md, and
-        # reviews/092-codex-review-stage-089-hardware.md.
+        # reviews/088-codex-review-stage-085-hardware.md,
+        # reviews/092-codex-review-stage-089-hardware.md, and
+        # reviews/096-codex-review-stage-093-hardware.md.
         : "${MICROPHP_DIAG_CFLAGS:=}"
         export CFLAGS="$isa_flags -Os -ffunction-sections -fdata-sections $MICROPHP_DIAG_CFLAGS"
         export LDFLAGS="$isa_flags --specs=nosys.specs"

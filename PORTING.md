@@ -1193,14 +1193,15 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W fourteen times (Stages 45, 47, 49, the Stage 52 build verified in
+  W fifteen times (Stages 45, 47, 49, the Stage 52 build verified in
   Stage 53/54, the Stage 55 build verified in Stage 56/57, the Stage 58
   build verified in Stage 59/60, the Stage 61 build verified in Stage
   62-64, the Stage 65 build verified in Stage 66-68, the Stage 69 build
   verified in Stage 70-72, the Stage 73 build verified in Stage 74-76,
   the Stage 77 build verified in Stage 78-80, the Stage 81 build
   verified in Stage 82-84, the Stage 85 build verified in Stage 86-88,
-  and the Stage 89 build verified in Stage 90-92). The original `Core`
+  the Stage 89 build verified in Stage 90-92, and the Stage 93 build
+  verified in Stage 94-96). The original `Core`
   MINIT allocator panic is resolved on real hardware, and **module
   startup now completes end to end for the first time on real
   hardware**: with `date` omitted, `ext/standard`'s function table
@@ -1213,28 +1214,32 @@
   stream-wrapper registrations then completed), `standard`'s MINIT
   completes, followed by `zend_startup_modules`,
   `zend_finalize_system_id`/`module_initialized`, `zend_post_startup`,
-  and embed MINIT (reviews/092). The new boundary moved from
-  module-startup into `php_request_startup()` itself: the hardware
-  transcript's final line was `"embed_init: RINIT
-  (php_request_startup)..."` with zero reported heap headroom and no
-  further marker during a 60-second capture. Because the exact
-  request-startup operation responsible is not yet identified, Stage 93
-  adds telemetry-only instrumentation (no skip) bracketing every
-  allocation-relevant phase of `php_request_startup()` —
-  `zend_interned_strings_activate()`, `php_output_activate()`,
-  `zend_activate()`, `sapi_activate()`, timeout setup (branch-labeled),
-  response-header init, output-buffering init, `php_hash_environment()`,
-  and `zend_activate_modules()`, plus entry/success/zend_catch-failure
-  markers — confirmed by diff to contain zero removed lines, so no
-  request-startup operation is skipped, bypassed, or reordered. This is
-  the next, not-yet-observed-on-hardware target — per reviews/092's own
-  instruction, Stage 93 is a build-only implementation stage with no
+  and embed MINIT (reviews/092). Stage 93's telemetry-only
+  instrumentation of `php_request_startup()` was then confirmed on
+  hardware (reviews/094/096, using a newly installed USB-capable
+  picotool to load the UF2): `zend_interned_strings_activate()` and
+  `php_output_activate()` both completed with zero heap-page growth,
+  narrowing the boundary to `zend_activate()` itself — a compound phase
+  running `gc_reset()`, `init_compiler()`, `init_executor()`,
+  `startup_scanner()`, an optional map-pointer clearing block,
+  `zend_reset_internal_run_time_cache()`, and `zend_observer_activate()`,
+  none of which can be skipped since compiler/executor request state is
+  required to evaluate the embedded script. Stage 97 adds matching
+  telemetry-only instrumentation to `zend_activate()` in `Zend/zend.c`
+  (the first diagnostic patch to touch that file) bracketing all seven
+  of its operations, with the map-pointer clearing block's branch
+  reported via a diagnostic-only re-evaluation of its own condition
+  rather than any change to the original `if` statement — confirmed by
+  diff to contain zero removed lines, so no `zend_activate()` operation
+  is skipped, made conditional, or reordered. This is the next,
+  not-yet-observed-on-hardware target — per reviews/096's own
+  instruction, Stage 97 is a build-only implementation stage with no
   hardware flash. The pre-Core heap picture remains fully reconciled
   (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
   registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source execution
   and a validated device interaction model remain unverified.
-- 32 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 33 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1265,7 +1270,8 @@
   `patches/029-skip-standard-symbols-diag.patch`,
   `patches/030-skip-standard-file-submodule-diag.patch`,
   `patches/031-skip-standard-dir-submodule-diag.patch`,
-  `patches/032-request-startup-heap-reports.patch` (all fourteen
+  `patches/032-request-startup-heap-reports.patch`,
+  `patches/033-zend-activate-heap-reports.patch` (all fifteen
   temporary runtime diagnostic instrumentation, intended for removal
   once startup is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
