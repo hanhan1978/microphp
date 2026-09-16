@@ -1,0 +1,72 @@
+Subject: Add a reversible small-compiler-arena diagnostic
+
+reviews/098 accepted Stage 97 (zend_activate telemetry) for hardware
+validation. reviews/100 reported the real hardware transcript
+(reviews/099): all configured module MINITs completed, request startup
+reached zend_activate(), gc_reset() completed with no heap-page growth,
+and the final complete phase marker was "zend_activate: before
+init_compiler" -- the next and final serial output was
+"malloc 65536 failed to allo[cate]", with no after marker, catch
+marker, or runtime-success marker. At the boundary: break 0x20080000,
+used 421,800 bytes, 0 bytes remaining, 44 successful _sbrk calls, 0
+failed before this one.
+
+reviews/100 traced the failing allocation to init_compiler()'s first
+statement in Zend/zend_compile.c, `CG(arena) = zend_arena_create(64 *
+1024);`. zend_arena_create() passes its argument straight to
+emalloc(), and the arena allocator can add another arena block later
+when the current block fills, so 64 KiB is an initial growth quantum,
+not a hard requirement that every minimal script must consume at once.
+The review noted this does not yet prove total free memory is
+sufficient (the Zend memory manager may satisfy a small allocation from
+existing page space even though _sbrk cannot add another page), so a
+smaller arena is an evidence-producing experiment, not a proven fix. It
+directed adding one off-by-default diagnostic that changes only this
+one initial-arena-size argument, explicitly not touching
+zend_arena_create() itself, generic arena growth behavior, or the
+separate 32 KiB AST arena in Zend/zend_language_scanner.c, and not
+combining it with any other functional reduction in the same patch.
+
+Added MICROPHP_DIAG_SMALL_COMPILER_ARENA, off by default: when active,
+init_compiler()'s CG(arena) = zend_arena_create(...) call passes 4 * 1024
+instead of 64 * 1024; when inactive, the code is byte-for-byte the
+original zend_arena_create(64 * 1024) call, confirmed by re-reading the
+patched source under the #else branch. No other statement in
+init_compiler() was touched, skipped, or reordered.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS,
+MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS,
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE,
+MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE,
+MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS, and
+MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS switches, which remain active
+for this diagnostic run. Per reviews/100's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -454,0 +455,18 @@
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/100).
++	 * reviews/098/100 confirmed zend_activate()'s telemetry (patches/033)
++	 * works on hardware and narrowed the previous compound boundary to
++	 * one allocation: init_compiler()'s first statement,
++	 * zend_arena_create(64 * 1024), fails with zero bytes remaining
++	 * (used 421,800 bytes, 44 successful _sbrk calls, 0 failed before
++	 * this one). zend_arena_create() passes its argument straight to
++	 * emalloc() and can grow with a further arena block later when the
++	 * current one fills, so 64 KiB is an initial growth quantum, not a
++	 * hard requirement -- reviews/100 directed measuring whether a
++	 * smaller initial quantum lets init_compiler() (and, transitively,
++	 * compilation of the embedded script) proceed, without touching
++	 * zend_arena_create() itself, generic arena growth, or the separate
++	 * 32 KiB AST arena in Zend/zend_language_scanner.c. See
++	 * reviews/100-codex-review-stage-097-hardware.md. */
++#ifdef MICROPHP_DIAG_SMALL_COMPILER_ARENA
++	CG(arena) = zend_arena_create(4 * 1024);
++#else
+@@ -455,0 +474 @@
++#endif /* MICROPHP_DIAG_SMALL_COMPILER_ARENA */

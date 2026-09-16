@@ -32,3 +32,4 @@
 031-skip-standard-dir-submodule-diag.patch
 032-request-startup-heap-reports.patch
 033-zend-activate-heap-reports.patch
+034-small-compiler-arena-diag.patch

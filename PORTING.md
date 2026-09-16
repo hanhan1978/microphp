@@ -1193,15 +1193,16 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W fifteen times (Stages 45, 47, 49, the Stage 52 build verified in
+  W sixteen times (Stages 45, 47, 49, the Stage 52 build verified in
   Stage 53/54, the Stage 55 build verified in Stage 56/57, the Stage 58
   build verified in Stage 59/60, the Stage 61 build verified in Stage
   62-64, the Stage 65 build verified in Stage 66-68, the Stage 69 build
   verified in Stage 70-72, the Stage 73 build verified in Stage 74-76,
   the Stage 77 build verified in Stage 78-80, the Stage 81 build
   verified in Stage 82-84, the Stage 85 build verified in Stage 86-88,
-  the Stage 89 build verified in Stage 90-92, and the Stage 93 build
-  verified in Stage 94-96). The original `Core`
+  the Stage 89 build verified in Stage 90-92, the Stage 93 build
+  verified in Stage 94-96, and the Stage 97 build verified in Stage
+  98-100). The original `Core`
   MINIT allocator panic is resolved on real hardware, and **module
   startup now completes end to end for the first time on real
   hardware**: with `date` omitted, `ext/standard`'s function table
@@ -1224,22 +1225,32 @@
   `startup_scanner()`, an optional map-pointer clearing block,
   `zend_reset_internal_run_time_cache()`, and `zend_observer_activate()`,
   none of which can be skipped since compiler/executor request state is
-  required to evaluate the embedded script. Stage 97 adds matching
-  telemetry-only instrumentation to `zend_activate()` in `Zend/zend.c`
-  (the first diagnostic patch to touch that file) bracketing all seven
-  of its operations, with the map-pointer clearing block's branch
-  reported via a diagnostic-only re-evaluation of its own condition
-  rather than any change to the original `if` statement — confirmed by
-  diff to contain zero removed lines, so no `zend_activate()` operation
-  is skipped, made conditional, or reordered. This is the next,
-  not-yet-observed-on-hardware target — per reviews/096's own
-  instruction, Stage 97 is a build-only implementation stage with no
+  required to evaluate the embedded script. Stage 97's telemetry was
+  then confirmed on hardware (reviews/098/100, using USB-capable
+  picotool to load the UF2 in BOOTSEL mode): `gc_reset()` completed with
+  no heap-page growth, and the boundary narrowed from all of
+  `zend_activate()` to one exact allocation — `init_compiler()`'s first
+  statement, `CG(arena) = zend_arena_create(64 * 1024)`, fails with zero
+  bytes remaining (421,800 bytes used, 44 successful `_sbrk` calls, 0
+  failed before this one). `zend_arena_create()` passes its argument
+  straight to `emalloc()` and can grow with a further arena block later
+  when the current one fills, so 64 KiB is an initial growth quantum,
+  not a hard requirement — reviews/100 directed measuring whether a
+  smaller initial quantum lets `init_compiler()` proceed, explicitly
+  without touching `zend_arena_create()` itself, generic arena growth,
+  or the separate 32 KiB AST arena in `Zend/zend_language_scanner.c`.
+  Stage 101 adds `MICROPHP_DIAG_SMALL_COMPILER_ARENA`, changing only
+  this one initial-arena-size argument from 64 KiB to 4 KiB when
+  active, with the diagnostics-off path confirmed byte-for-byte
+  unchanged (identical baseline FLASH size). This is the next,
+  not-yet-observed-on-hardware target — per reviews/100's own
+  instruction, Stage 101 is a build-only implementation stage with no
   hardware flash. The pre-Core heap picture remains fully reconciled
   (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
   registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source execution
   and a validated device interaction model remain unverified.
-- 33 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 34 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1271,7 +1282,8 @@
   `patches/030-skip-standard-file-submodule-diag.patch`,
   `patches/031-skip-standard-dir-submodule-diag.patch`,
   `patches/032-request-startup-heap-reports.patch`,
-  `patches/033-zend-activate-heap-reports.patch` (all fifteen
+  `patches/033-zend-activate-heap-reports.patch`,
+  `patches/034-small-compiler-arena-diag.patch` (all sixteen
   temporary runtime diagnostic instrumentation, intended for removal
   once startup is validated). No optional PHP features are promised yet.
 - Wireless and filesystem integration are deferred.
