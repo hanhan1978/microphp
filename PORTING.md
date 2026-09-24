@@ -1193,7 +1193,7 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W sixteen times (Stages 45, 47, 49, the Stage 52 build verified in
+  W eighteen times (Stages 45, 47, 49, the Stage 52 build verified in
   Stage 53/54, the Stage 55 build verified in Stage 56/57, the Stage 58
   build verified in Stage 59/60, the Stage 61 build verified in Stage
   62-64, the Stage 65 build verified in Stage 66-68, the Stage 69 build
@@ -1201,8 +1201,10 @@
   the Stage 77 build verified in Stage 78-80, the Stage 81 build
   verified in Stage 82-84, the Stage 85 build verified in Stage 86-88,
   the Stage 89 build verified in Stage 90-92, the Stage 93 build
-  verified in Stage 94-96, and the Stage 97 build verified in Stage
-  98-100). The original `Core`
+  verified in Stage 94-96, the Stage 97 build verified in Stage
+  98-100, the Stage 101 build flashed in Stage 102-104 (inconclusive —
+  see below), and the Stage 105 build flashed in Stage 106-108 (also
+  inconclusive)). The original `Core`
   MINIT allocator panic is resolved on real hardware, and **module
   startup now completes end to end for the first time on real
   hardware**: with `date` omitted, `ext/standard`'s function table
@@ -1239,18 +1241,38 @@
   smaller initial quantum lets `init_compiler()` proceed, explicitly
   without touching `zend_arena_create()` itself, generic arena growth,
   or the separate 32 KiB AST arena in `Zend/zend_language_scanner.c`.
-  Stage 101 adds `MICROPHP_DIAG_SMALL_COMPILER_ARENA`, changing only
+  Stage 101 added `MICROPHP_DIAG_SMALL_COMPILER_ARENA`, changing only
   this one initial-arena-size argument from 64 KiB to 4 KiB when
   active, with the diagnostics-off path confirmed byte-for-byte
-  unchanged (identical baseline FLASH size). This is the next,
-  not-yet-observed-on-hardware target — per reviews/100's own
-  instruction, Stage 101 is a build-only implementation stage with no
+  unchanged (identical baseline FLASH size). Two hardware attempts
+  (Stage 101 itself, reviews/102/104, and a "quiet" rebuild omitting
+  the now-redundant `MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS`
+  telemetry in Stage 105, reviews/106/108) were both **inconclusive**,
+  not failures: a 180-second capture ruled out a timeout, and both runs
+  truncated mid-line during `microphp_heap_report()`'s own long,
+  formatted `printf()`/`fflush()` call immediately before
+  `init_compiler()` — proving that specific long diagnostic write is
+  what fails to complete reliably at the zero-headroom boundary, not
+  necessarily the 4 KiB arena allocation that follows it. Stage 109
+  adds `MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS`: a new
+  `microphp_compact_marker()` helper in `platform/pico/heap_probe.c`
+  that prints one short fixed-prefix line with no heap counters, no
+  `_sbrk` query, and no call into `microphp_heap_report()`, used to
+  replace the one unreliable "before `init_compiler()`" report and add
+  short breadcrumbs after each of `init_compiler()`'s five internal
+  operations (`MP:IC:ARENA`, `MP:IC:DATA`, `MP:IC:RSRC`, `MP:IC:STREAM`,
+  `MP:IC:EXIT`) plus a companion marker before the existing "after"
+  report — confirmed by diff to contain zero removed lines in either
+  edited file, so no `zend_activate()`/`init_compiler()` operation is
+  skipped, reordered, or altered. This is the next,
+  not-yet-observed-on-hardware target — per reviews/108's own
+  instruction, Stage 109 is a build-only implementation stage with no
   hardware flash. The pre-Core heap picture remains fully reconciled
   (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
   registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source execution
   and a validated device interaction model remain unverified.
-- 34 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 35 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1283,9 +1305,14 @@
   `patches/031-skip-standard-dir-submodule-diag.patch`,
   `patches/032-request-startup-heap-reports.patch`,
   `patches/033-zend-activate-heap-reports.patch`,
-  `patches/034-small-compiler-arena-diag.patch` (all sixteen
+  `patches/034-small-compiler-arena-diag.patch`,
+  `patches/035-compact-init-compiler-markers.patch` (all seventeen
   temporary runtime diagnostic instrumentation, intended for removal
-  once startup is validated). No optional PHP features are promised yet.
+  once startup is validated), plus a permanent-but-diagnostic-only
+  helper addition, `microphp_compact_marker()`, in
+  `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
+  this project's own platform file). No optional PHP features are
+  promised yet.
 - Wireless and filesystem integration are deferred.
 - Agent execution uses OpenCode with the local Ollama model. Its configuration lives in
   `opencode.json`; `scripts/local-agent.sh` runs one bounded stage for review.

@@ -96,3 +96,22 @@ void microphp_heap_report(const char *phase)
 		microphp_sbrk_last_incr, microphp_sbrk_last_result);
 	fflush(stdout);
 }
+
+/* MicroPHP: temporary, off-by-default diagnostic (reviews/108).
+ * reviews/106/108 confirmed removing MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS's
+ * earlier output did not change the boundary: two hardware captures (60s,
+ * then 180s after a full power cycle) both still truncated mid-line during
+ * microphp_heap_report()'s own long, formatted printf immediately before
+ * init_compiler() -- proving that specific long write/flush is what fails to
+ * complete reliably at the zero-headroom boundary, not the allocation that
+ * follows it. This helper is deliberately minimal: one short fixed-prefix
+ * line, no heap counters, no _sbrk query, no formatted numeric fields, and
+ * no call into microphp_heap_report() itself, so it is far less likely to
+ * repeat that failure. It intentionally cannot report heap state -- only
+ * whether execution reached a given point. See
+ * reviews/108-codex-review-stage-105-hardware.md. */
+void microphp_compact_marker(const char *marker)
+{
+	printf("MicroPHP: %s\n", marker);
+	fflush(stdout);
+}

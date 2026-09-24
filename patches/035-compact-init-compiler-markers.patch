@@ -1,0 +1,140 @@
+Subject: Add compact init_compiler breadcrumb markers
+
+reviews/106 accepted Stage 105 (the quiet Stage 101 candidate, build
+configuration only, no source change) for hardware validation.
+reviews/108 reported the real hardware transcript (reviews/107): the
+quiet build reduced the transcript from 145 to 103 lines, confirming
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS was removed, and all
+configured module MINITs still completed, request startup again
+reached zend_activate(), and gc_reset() completed. The final output
+again truncated during "MicroPHP: HEAP[zend_activate: before
+init_compiler]: ..." -- the identical boundary as before removing
+roughly forty earlier records, disproving the hypothesis that
+cumulative serial-output volume caused the stall.
+
+reviews/108 traced the truncation to
+platform/pico/heap_probe.c::microphp_heap_report()'s own long,
+formatted printf()/fflush(stdout) call: the truncated record shows
+this specific long diagnostic write does not complete reliably at the
+zero-headroom boundary, and does not by itself prove whether the
+following 4 KiB compiler-arena allocation (patches/034) succeeds or
+fails. It directed adding compact, short-message breadcrumbs -- no
+heap counters, no _sbrk query, no formatted numeric fields, and no
+call into microphp_heap_report() itself -- immediately around
+init_compiler() and its internal operations, to distinguish reaching
+that function at all from failing inside one specific operation within
+it, without changing any PHP runtime behavior, allocation size, or
+operation ordering.
+
+Added microphp_compact_marker(const char *marker) to
+platform/pico/heap_probe.c: prints one short, fixed-prefix
+"MicroPHP: %s\n" line and immediately fflush(stdout)s, with no
+allocation, no _sbrk query, and no call into microphp_heap_report().
+
+Added MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS, off by default:
+
+- In Zend/zend.c's zend_activate(), when active, replaces only the
+  existing microphp_heap_report("zend_activate: before
+  init_compiler") call with microphp_compact_marker("MP:ZA:IC:B");
+  when inactive, the existing long report is unchanged. The existing
+  long "zend_activate: after init_compiler" report is kept for
+  compatibility in both configurations, but gains an additional
+  microphp_compact_marker("MP:ZA:IC:A") immediately before it when the
+  new flag is active -- a decisive success signal that does not depend
+  on that following long report completing.
+- In Zend/zend_compile.c's init_compiler(), when active, adds a short
+  marker immediately after each of its existing operations without
+  reordering any of them: MP:IC:ARENA after the complete
+  CG(arena) = zend_arena_create(...) assignment (not between arena
+  creation and the assignment, per the review's explicit requirement),
+  MP:IC:DATA after zend_init_compiler_data_structures(), MP:IC:RSRC
+  after zend_init_rsrc_list(), MP:IC:STREAM after zend_stream_init(),
+  and MP:IC:EXIT as the function's last statement before returning.
+
+Both markers' extern void microphp_compact_marker(const char *marker);
+declarations are added where each is used: a file-scope declaration in
+Zend/zend.c (this is a separate translation unit from
+platform/pico/heap_probe.c), and a declaration local to init_compiler()
+in Zend/zend_compile.c (no other function in this file needs it).
+
+Verified directly from both diffs: they contain zero removed lines --
+every changed hunk is a pure addition of #ifdef-guarded declarations
+and microphp_compact_marker() calls interleaved between the original,
+unchanged statements. No zend_activate() or init_compiler() operation
+is skipped, reordered, or altered; the 4 KiB compiler-arena diagnostic
+(patches/034), zend_arena_create() itself, generic arena growth
+behavior, and the separate 32 KiB AST arena in
+Zend/zend_language_scanner.c are all untouched.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS,
+MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS,
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE,
+MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE,
+MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS,
+MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS, and
+MICROPHP_DIAG_SMALL_COMPILER_ARENA switches, which remain active for
+this diagnostic run (the candidate build continues omitting
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS, per reviews/104/106/108).
+Per reviews/108's explicit instruction, no hardware flash was
+performed in this implementation stage.
+
+--- a/Zend/zend.c
++++ b/Zend/zend.c
+@@ -1342,0 +1343,17 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/108).
++ * reviews/106/108 confirmed removing MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS's
++ * earlier output did not change the boundary: two hardware captures both
++ * still truncated mid-line during microphp_heap_report()'s own long,
++ * formatted printf immediately before init_compiler() -- the specific long
++ * write/flush that fails to complete reliably at the zero-headroom boundary,
++ * not necessarily the allocation that follows it. This flag replaces only
++ * that one unreliable "before init_compiler" report with a short, minimal
++ * microphp_compact_marker() call (platform/pico/heap_probe.c), and adds a
++ * second compact marker immediately before the existing "after
++ * init_compiler" long report as an extra success signal that does not
++ * depend on that long report completing. See
++ * reviews/108-codex-review-stage-105-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++#endif /* MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS */
++
+@@ -1357,0 +1375,3 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++	microphp_compact_marker("MP:ZA:IC:B");
++#else
+@@ -1358,0 +1379 @@
++#endif /* MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS */
+@@ -1361,0 +1383,3 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++	microphp_compact_marker("MP:ZA:IC:A");
++#endif /* MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS */
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -469,0 +470,3 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++extern void microphp_compact_marker(const char *marker);
++#endif /* MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS */
+@@ -474,0 +478,3 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++	microphp_compact_marker("MP:IC:ARENA");
++#endif
+@@ -477,0 +484,3 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++	microphp_compact_marker("MP:IC:DATA");
++#endif
+@@ -478,0 +488,3 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++	microphp_compact_marker("MP:IC:RSRC");
++#endif
+@@ -479,0 +492,3 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++	microphp_compact_marker("MP:IC:STREAM");
++#endif
+@@ -485,0 +501,3 @@
++#ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
++	microphp_compact_marker("MP:IC:EXIT");
++#endif
