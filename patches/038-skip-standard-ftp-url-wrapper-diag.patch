@@ -1,0 +1,120 @@
+Subject: Add a reversible standard FTP URL-wrapper omission diagnostic
+
+reviews/122 accepted Stage 121 (HTTP URL-wrapper omission) for hardware
+validation. reviews/124 reported the real hardware transcript
+(reviews/123): the focused HTTP skip marker left the final page free
+(brk=0x2007f000, remaining=4096, sbrk_calls=43), but by "module MINIT:
+after standard (completed)" one more page had already been acquired
+(brk=0x20080000, remaining=0, sbrk_calls=44). With the HTTP registration
+skipped, the only operation remaining between that point and return
+from PHP_MINIT_FUNCTION(basic) is
+php_register_url_stream_wrapper("ftp", &php_stream_ftp_wrapper), so the
+FTP registration is what now crosses the allocator's page boundary --
+Stage 117's own transcript showed no additional sbrk at ftp only
+because http had already acquired that page first. Request startup
+again reaches MP:ZA:IC:B, then the unchanged 4 KiB compiler arena fails
+exactly as before, with MP:IC:ARENA absent.
+
+reviews/124 directed adding one off-by-default diagnostic that skips
+only the FTP wrapper's register/unregister pair, the same way
+patches/037 already skips HTTP's, keeping the existing HTTP-wrapper
+skip enabled and unchanged so the experiment omits both network
+URL-wrapper registrations while retaining php, file, and data --
+explicitly not combined with any other reduction.
+
+Added MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER, off by default:
+
+- In PHP_MINIT_FUNCTION(basic), the single
+  php_register_url_stream_wrapper("ftp", &php_stream_ftp_wrapper) call
+  is skipped entirely and replaced by one
+  microphp_heap_report("standard MINIT: skipped url_stream_wrapper ftp
+  (diagnostic)") marker; the preceding, independently guarded HTTP skip
+  block is untouched. When inactive, the code is byte-for-byte the
+  original registration call, optionally bracketed by
+  MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS's own before/after reports
+  exactly as before.
+- In PHP_MSHUTDOWN_FUNCTION(basic), the matching
+  php_unregister_url_stream_wrapper("ftp") call is skipped the same
+  way, replaced by one microphp_heap_report("standard MSHUTDOWN:
+  skipped url_stream_wrapper ftp (diagnostic)") marker. The php
+  unregister call and the independently guarded http unregister block
+  immediately before it are untouched.
+
+Both sites are guarded by the identical macro name, confirmed by grep,
+so they cannot go out of sync. A self-sufficient, file-scope
+extern void microphp_heap_report(const char *phase); declaration is
+added immediately before PHP_MINIT_FUNCTION(basic) (alongside, but
+independent of, patches/037's own equivalent block for HTTP), visible
+to both functions regardless of whether
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS is also active.
+
+Verified directly from the diff: it contains zero removed lines --
+every changed hunk is a pure addition of #ifdef-guarded declarations
+and microphp_heap_report() calls interleaved between the original,
+unchanged statements. The FTP stream implementation remains fully
+compiled; the php, file, and data URL wrappers, every other standard
+submodule, class registration, and the Stage 101 4 KiB compiler arena
+are untouched.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS,
+MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS,
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE,
+MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE,
+MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS,
+MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS,
+MICROPHP_DIAG_SMALL_COMPILER_ARENA,
+MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS,
+MICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE, and
+MICROPHP_DIAG_SKIP_STANDARD_HTTP_URL_WRAPPER switches, which remain
+active for this diagnostic run (the candidate build continues omitting
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS). Per reviews/124's explicit
+instruction, no hardware flash was performed in this implementation
+stage.
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -432,0 +433,28 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/124).
++ * reviews/122/124 confirmed the HTTP URL-wrapper omission
++ * (patches/037) executed correctly on hardware, but one omitted
++ * wrapper was not enough to retain the final 4 KiB page: the focused
++ * HTTP skip marker left the page free (sbrk_calls=43), yet by
++ * "module MINIT: after standard (completed)" one more page had been
++ * acquired (sbrk_calls=44). With HTTP skipped, the only operation
++ * remaining between that point and return from
++ * PHP_MINIT_FUNCTION(basic) is
++ * php_register_url_stream_wrapper("ftp", &php_stream_ftp_wrapper), so
++ * the FTP registration is what now crosses the allocator's page
++ * boundary -- Stage 117's transcript showed no additional sbrk at ftp
++ * only because http had already acquired that page first. This is
++ * cumulative URL-wrapper registry cost and page granularity, not
++ * evidence that either wrapper intrinsically allocates its own private
++ * 4 KiB block. This diagnostic skips ftp's register/unregister pair
++ * the same way patches/037 already skips http's, guarded by the same
++ * macro name on both sides. The FTP stream implementation itself
++ * remains fully compiled. Declared here, at file scope, so it is
++ * visible to both PHP_MINIT_FUNCTION(basic) and
++ * PHP_MSHUTDOWN_FUNCTION(basic) below regardless of whether
++ * MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS is also active (this
++ * candidate continues to omit it). See
++ * reviews/124-codex-review-stage-121-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER */
++
+@@ -643,0 +672,3 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER
++	microphp_heap_report("standard MINIT: skipped url_stream_wrapper ftp (diagnostic)");
++#else
+@@ -650,0 +682 @@
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER */
+@@ -675,0 +708,3 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER
++	microphp_heap_report("standard MSHUTDOWN: skipped url_stream_wrapper ftp (diagnostic)");
++#else
+@@ -676,0 +712 @@
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER */

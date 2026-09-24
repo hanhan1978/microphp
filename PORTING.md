@@ -1193,21 +1193,22 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W twenty-one times (Stages 45, 47, 49, the Stage 52 build verified in
-  Stage 53/54, the Stage 55 build verified in Stage 56/57, the Stage 58
-  build verified in Stage 59/60, the Stage 61 build verified in Stage
-  62-64, the Stage 65 build verified in Stage 66-68, the Stage 69 build
-  verified in Stage 70-72, the Stage 73 build verified in Stage 74-76,
-  the Stage 77 build verified in Stage 78-80, the Stage 81 build
-  verified in Stage 82-84, the Stage 85 build verified in Stage 86-88,
-  the Stage 89 build verified in Stage 90-92, the Stage 93 build
-  verified in Stage 94-96, the Stage 97 build verified in Stage
+  W twenty-three times (Stages 45, 47, 49, the Stage 52 build verified
+  in Stage 53/54, the Stage 55 build verified in Stage 56/57, the Stage
+  58 build verified in Stage 59/60, the Stage 61 build verified in
+  Stage 62-64, the Stage 65 build verified in Stage 66-68, the Stage 69
+  build verified in Stage 70-72, the Stage 73 build verified in Stage
+  74-76, the Stage 77 build verified in Stage 78-80, the Stage 81
+  build verified in Stage 82-84, the Stage 85 build verified in Stage
+  86-88, the Stage 89 build verified in Stage 90-92, the Stage 93
+  build verified in Stage 94-96, the Stage 97 build verified in Stage
   98-100, the Stage 101 build flashed in Stage 102-104 (inconclusive —
   see below), the Stage 105 build flashed in Stage 106-108 (also
   inconclusive), the Stage 109 build verified in Stage 110-112, which
-  finally produced a decisive result, and the Stage 113 build verified
-  in Stage 114-116, plus the Stage 117 telemetry-only build verified in
-  Stage 118-120). The original `Core`
+  finally produced a decisive result, the Stage 113 build verified in
+  Stage 114-116, the Stage 117 telemetry-only build verified in Stage
+  118-120, and the Stage 121 build verified in Stage 122-124). The
+  original `Core`
   MINIT allocator panic is resolved on real hardware, and **module
   startup now completes end to end for the first time on real
   hardware**: with `date` omitted, `ext/standard`'s function table
@@ -1288,22 +1289,32 @@
   operation that acquires the final page (`php`/`file`/`data` left
   `sbrk_calls=43` unchanged; `http` moved it to 44 with 0 bytes
   remaining; the later `ftp` registration made no further change).
-  Stage 121 adds `MICROPHP_DIAG_SKIP_STANDARD_HTTP_URL_WRAPPER`,
+  Stage 121 added `MICROPHP_DIAG_SKIP_STANDARD_HTTP_URL_WRAPPER`,
   skipping only the `http` URL-wrapper's register/unregister pair
   (lifecycle-symmetric, guarded by one shared macro name) while leaving
   the HTTP stream implementation itself fully compiled — this tests
-  only the cost of persistent registration, not source removal — and
-  the candidate now omits `MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS`
-  again, per reviews/120's own statement that its purpose is complete.
-  This is the next, not-yet-observed-on-hardware target — per
-  reviews/120's own instruction, Stage 121 is a build-only
-  implementation stage with no hardware flash. The pre-Core heap
-  picture remains fully reconciled (`zend_startup()` 151,552 bytes;
-  PHP-core plus Zend ini-entry registration 147,456 bytes; internal
-  extension registration culminating in `standard` 86,016 bytes, now
-  curated). Source execution and a validated device interaction model
-  remain unverified.
-- 37 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  only the cost of persistent registration, not source removal. Its
+  hardware run (reviews/122/124) showed the HTTP skip executed
+  correctly and left the final page free at that exact point, but
+  standard MINIT went on to consume it anyway: with HTTP skipped, the
+  only remaining operation before `PHP_MINIT_FUNCTION(basic)` returns
+  is the `ftp` URL-wrapper registration, which now crosses the
+  allocator's page boundary instead (cumulative registry cost and page
+  granularity, not evidence either wrapper allocates its own private
+  block). Stage 125 adds `MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER`,
+  the same lifecycle-symmetric pattern applied to `ftp`, keeping the
+  HTTP skip active so the candidate now omits both network URL
+  wrappers while retaining `php`, `file`, and `data`; the FTP stream
+  implementation itself remains fully compiled, and the candidate
+  continues to omit `MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS`. This
+  is the next, not-yet-observed-on-hardware target — per reviews/124's
+  own instruction, Stage 125 is a build-only implementation stage with
+  no hardware flash. The pre-Core heap picture remains fully reconciled
+  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
+  registration 147,456 bytes; internal extension registration
+  culminating in `standard` 86,016 bytes, now curated). Source execution
+  and a validated device interaction model remain unverified.
+- 38 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1339,8 +1350,9 @@
   `patches/034-small-compiler-arena-diag.patch`,
   `patches/035-compact-init-compiler-markers.patch`,
   `patches/036-skip-standard-user-streams-submodule-diag.patch`,
-  `patches/037-skip-standard-http-url-wrapper-diag.patch` (all
-  nineteen temporary runtime diagnostic instrumentation, intended for
+  `patches/037-skip-standard-http-url-wrapper-diag.patch`,
+  `patches/038-skip-standard-ftp-url-wrapper-diag.patch` (all
+  twenty temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
