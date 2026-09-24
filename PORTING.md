@@ -1193,7 +1193,7 @@
   (419,436 bytes free).
 - PHP compilation, library linking, and firmware linking are now all
   verified, and firmware has been flashed to and booted on a real Pico 2
-  W nineteen times (Stages 45, 47, 49, the Stage 52 build verified in
+  W twenty-one times (Stages 45, 47, 49, the Stage 52 build verified in
   Stage 53/54, the Stage 55 build verified in Stage 56/57, the Stage 58
   build verified in Stage 59/60, the Stage 61 build verified in Stage
   62-64, the Stage 65 build verified in Stage 66-68, the Stage 69 build
@@ -1204,8 +1204,10 @@
   verified in Stage 94-96, the Stage 97 build verified in Stage
   98-100, the Stage 101 build flashed in Stage 102-104 (inconclusive —
   see below), the Stage 105 build flashed in Stage 106-108 (also
-  inconclusive), and the Stage 109 build verified in Stage 110-112,
-  which finally produced a decisive result). The original `Core`
+  inconclusive), the Stage 109 build verified in Stage 110-112, which
+  finally produced a decisive result, and the Stage 113 build verified
+  in Stage 114-116, plus the Stage 117 telemetry-only build verified in
+  Stage 118-120). The original `Core`
   MINIT allocator panic is resolved on real hardware, and **module
   startup now completes end to end for the first time on real
   hardware**: with `date` omitted, `ext/standard`'s function table
@@ -1269,27 +1271,39 @@
   immediately followed by `malloc 4096 fai[led]`, with no `MP:IC:ARENA`
   — conclusive proof the Stage 101 4 KiB compiler arena itself cannot
   be allocated with the current persistent startup footprint, not
-  merely a diagnostic-write failure. reviews/112 traced this to two
-  independent prior transcripts both showing standard's `user_streams`
-  MINIT consumes exactly the final 4 KiB heap page the compiler arena
-  now needs, confirmed `PHP_MINIT_FUNCTION(user_streams)`
-  (`main/streams/userspace.c`) has no matching MSHUTDOWN/RINIT/RSHUTDOWN
-  call, and confirmed the three PHP-visible userspace stream-wrapper
-  functions it enables are absent from the active curated function
-  table. Stage 113 adds
-  `MICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE`, skipping only
-  `BASIC_MINIT_SUBMODULE(user_streams)` and reporting the skip via the
-  existing `microphp_heap_report()` infrastructure rather than a new
-  helper, explicitly not combined with shrinking the compiler arena or
-  any other reduction. This is the next, not-yet-observed-on-hardware
-  target — per reviews/112's own instruction, Stage 113 is a
-  build-only implementation stage with no hardware flash. The pre-Core
-  heap picture remains fully reconciled (`zend_startup()` 151,552
-  bytes; PHP-core plus Zend ini-entry registration 147,456 bytes;
-  internal extension registration culminating in `standard` 86,016
-  bytes, now curated). Source execution and a validated device
-  interaction model remain unverified.
-- 36 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  merely a diagnostic-write failure. reviews/112's initial hypothesis
+  — that standard's `user_streams` MINIT alone consumed the final 4 KiB
+  page — was tested by Stage 113's
+  `MICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE` and **disproved**
+  on hardware (reviews/114/116): skipping `user_streams` left the final
+  page free at that exact point, but standard MINIT went on to consume
+  it before returning, and the compiler arena failed exactly as before.
+  Stage 117 re-enabled the existing (unmodified since Stage 77)
+  `MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS` telemetry as a
+  fourteenth, purely observational flag (reviews/116/118, no source
+  change) to bracket the six `php_register_url_stream_wrapper()` calls
+  remaining between `user_streams` and `PHP_MINIT_FUNCTION(basic)`'s
+  return. The resulting hardware transcript (reviews/120) conclusively
+  identified the `"http"` URL-wrapper registration as the exact
+  operation that acquires the final page (`php`/`file`/`data` left
+  `sbrk_calls=43` unchanged; `http` moved it to 44 with 0 bytes
+  remaining; the later `ftp` registration made no further change).
+  Stage 121 adds `MICROPHP_DIAG_SKIP_STANDARD_HTTP_URL_WRAPPER`,
+  skipping only the `http` URL-wrapper's register/unregister pair
+  (lifecycle-symmetric, guarded by one shared macro name) while leaving
+  the HTTP stream implementation itself fully compiled — this tests
+  only the cost of persistent registration, not source removal — and
+  the candidate now omits `MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS`
+  again, per reviews/120's own statement that its purpose is complete.
+  This is the next, not-yet-observed-on-hardware target — per
+  reviews/120's own instruction, Stage 121 is a build-only
+  implementation stage with no hardware flash. The pre-Core heap
+  picture remains fully reconciled (`zend_startup()` 151,552 bytes;
+  PHP-core plus Zend ini-entry registration 147,456 bytes; internal
+  extension registration culminating in `standard` 86,016 bytes, now
+  curated). Source execution and a validated device interaction model
+  remain unverified.
+- 37 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1324,8 +1338,9 @@
   `patches/033-zend-activate-heap-reports.patch`,
   `patches/034-small-compiler-arena-diag.patch`,
   `patches/035-compact-init-compiler-markers.patch`,
-  `patches/036-skip-standard-user-streams-submodule-diag.patch` (all
-  eighteen temporary runtime diagnostic instrumentation, intended for
+  `patches/036-skip-standard-user-streams-submodule-diag.patch`,
+  `patches/037-skip-standard-http-url-wrapper-diag.patch` (all
+  nineteen temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to

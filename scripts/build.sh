@@ -36,13 +36,17 @@ case "$stage" in
         # MICROPHP_DIAG_CFLAGS: an optional, empty-by-default hook for
         # temporary, reversible pre-Core heap diagnostic experiments. The
         # current proven/candidate combination for hardware testing
-        # (reviews/112) deliberately OMITS
+        # (reviews/120) deliberately OMITS
         # MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS: reviews/104/106/108
         # found that flag's high-volume, already-proven module-startup
         # telemetry was causing later diagnostic writes to truncate
         # on-device before reaching the operation actually under test,
-        # even though the flag itself never changes program behavior.
-        # MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_DATE_MODULE=1 -DMICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS=1 -DMICROPHP_DIAG_SKIP_REFLECTION_MODULE=1 -DMICROPHP_DIAG_MINIMAL_URI_MODULE=1 -DMICROPHP_DIAG_SKIP_SPL_MODULE=1 -DMICROPHP_DIAG_SKIP_STANDARD_SYMBOLS=1 -DMICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE=1 -DMICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE=1 -DMICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS=1 -DMICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS=1 -DMICROPHP_DIAG_SMALL_COMPILER_ARENA=1 -DMICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS=1 -DMICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE=1"
+        # even though the flag itself never changes program behavior;
+        # reviews/120 confirms its detailed standard-MINIT telemetry has
+        # now completed its purpose (Stage 117 used it once more, with
+        # the flag added back temporarily, to localize the HTTP
+        # URL-wrapper boundary below).
+        # MICROPHP_DIAG_CFLAGS="-DMICROPHP_DIAG_SKIP_DATE_MODULE=1 -DMICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS=1 -DMICROPHP_DIAG_SKIP_REFLECTION_MODULE=1 -DMICROPHP_DIAG_MINIMAL_URI_MODULE=1 -DMICROPHP_DIAG_SKIP_SPL_MODULE=1 -DMICROPHP_DIAG_SKIP_STANDARD_SYMBOLS=1 -DMICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE=1 -DMICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE=1 -DMICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS=1 -DMICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS=1 -DMICROPHP_DIAG_SMALL_COMPILER_ARENA=1 -DMICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS=1 -DMICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE=1 -DMICROPHP_DIAG_SKIP_STANDARD_HTTP_URL_WRAPPER=1"
         # (see main/main.c, ext/standard/basic_functions.c,
         # ext/uri/php_uri.c, Zend/zend.c, and Zend/zend_compile.c for
         # the matching #ifdefs; MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS
@@ -64,8 +68,9 @@ case "$stage" in
         # reviews/096-codex-review-stage-093-hardware.md,
         # reviews/100-codex-review-stage-097-hardware.md,
         # reviews/104-codex-review-stage-101-hardware.md,
-        # reviews/108-codex-review-stage-105-hardware.md, and
-        # reviews/112-codex-review-stage-109-hardware.md.
+        # reviews/108-codex-review-stage-105-hardware.md,
+        # reviews/112-codex-review-stage-109-hardware.md, and
+        # reviews/120-codex-review-stage-117-hardware.md.
         : "${MICROPHP_DIAG_CFLAGS:=}"
         export CFLAGS="$isa_flags -Os -ffunction-sections -fdata-sections $MICROPHP_DIAG_CFLAGS"
         export LDFLAGS="$isa_flags --specs=nosys.specs"
