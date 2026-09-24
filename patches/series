@@ -34,3 +34,4 @@
 033-zend-activate-heap-reports.patch
 034-small-compiler-arena-diag.patch
 035-compact-init-compiler-markers.patch
+036-skip-standard-user-streams-submodule-diag.patch

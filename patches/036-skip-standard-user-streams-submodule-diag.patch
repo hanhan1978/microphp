@@ -1,0 +1,119 @@
+Subject: Add a reversible standard user_streams lifecycle omission diagnostic
+
+reviews/110 accepted Stage 109 (compact init_compiler breadcrumbs) for
+hardware validation. reviews/112 reported the real hardware transcript
+(reviews/111): the final complete compact marker was "MicroPHP:
+MP:ZA:IC:B", immediately followed by "malloc 4096 fai[led]" and no
+"MP:IC:ARENA" marker. Because MP:IC:ARENA is placed immediately after
+the complete CG(arena) = zend_arena_create(4 * 1024) assignment, this
+is conclusive proof the Stage 101 4 KiB compiler arena (patches/034)
+itself cannot be allocated with the current persistent startup
+footprint -- not merely that a diagnostic write failed to complete, as
+the two prior inconclusive runs left ambiguous.
+
+reviews/112 explicitly directed not shrinking the arena further, and
+instead traced two independent prior hardware transcripts (reviews/099,
+reviews/103) that both show the same allocation change around
+standard's user_streams MINIT: break 0x2007f000 with 4,096 bytes
+remaining before, break 0x20080000 with 0 bytes remaining after. Thus
+PHP_MINIT(user_streams) consumes exactly the final 4 KiB heap page the
+compiler arena now needs. Source inspection in the review confirmed
+PHP_MINIT_FUNCTION(user_streams) (main/streams/userspace.c) registers
+the userspace stream-wrapper resource destructor and
+register_userspace_symbols(), has no matching MSHUTDOWN/RINIT/RSHUTDOWN
+submodule call, and that the active curated standard function table
+exposes only count() and strtoupper() -- none of the three PHP-visible
+userspace stream-wrapper functions this submodule enables. It directed
+adding one off-by-default diagnostic to skip only this one submodule's
+MINIT, explicitly not combined with shrinking the compiler arena or any
+other memory reduction in the same patch.
+
+Confirmed via direct source inspection: stream_wrapper_register()
+(aliased as stream_register_wrapper()), stream_wrapper_unregister(),
+and stream_wrapper_restore() are all defined in
+main/streams/userspace.c and listed in ext/standard's generated
+ext_functions[] table, but none appear in
+microphp_diag_curated_standard_functions[] (patches/024's curated
+table, which exposes only count and strtoupper) -- so no PHP-visible
+API in this candidate can reach the userspace stream-wrapper machinery
+this submodule would have registered. Grepped
+"SUBMODULE(user_streams)" across ext/standard/basic_functions.c and
+found exactly one call site, BASIC_MINIT_SUBMODULE(user_streams), with
+no MSHUTDOWN/RINIT/RSHUTDOWN counterpart requiring lifecycle symmetry.
+
+Added MICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE, off by
+default: when active, the single BASIC_MINIT_SUBMODULE(user_streams)
+call is skipped entirely and replaced by one
+microphp_heap_report("standard MINIT: skipped user_streams
+(diagnostic)") marker, reusing the existing allocation-free
+microphp_heap_report() reporting infrastructure (a self-sufficient
+extern declaration, since this candidate continues to omit
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS) rather than adding another
+helper -- matching the same skip-and-report pattern already used for
+the standard-symbols, file-submodule, and dir-submodule diagnostics.
+When inactive, the code is byte-for-byte the original
+BASIC_MINIT_SUBMODULE(user_streams) line. No other standard submodule,
+class registration, URL wrapper, or generic streams/context/filter
+code was touched, and main/streams/userspace.c remains fully compiled.
+The Stage 101 4 KiB compiler arena, Stage 109's compact markers, and
+every other previously accepted diagnostic remain unchanged.
+
+This is temporary, reversible, off-by-default diagnostic instrumentation
+-- labeled as such, alongside the existing MICROPHP_DIAG_SKIP_DATE_MODULE,
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS,
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE, MICROPHP_DIAG_MINIMAL_URI_MODULE,
+MICROPHP_DIAG_SKIP_SPL_MODULE, MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS,
+MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS,
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE,
+MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE,
+MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS,
+MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS,
+MICROPHP_DIAG_SMALL_COMPILER_ARENA, and
+MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS switches, which remain
+active for this diagnostic run (the candidate build continues omitting
+MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS). Per reviews/112's explicit
+instruction, no hardware flash was performed in this implementation
+stage.
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -535,0 +536,37 @@
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/112).
++ * reviews/110/112 confirmed the compact init_compiler() breadcrumbs
++ * (patches/035) work on hardware: the final complete marker was
++ * "MP:ZA:IC:B", immediately followed by "malloc 4096 fai[led]" and no
++ * "MP:IC:ARENA" -- conclusive proof the Stage 101 4 KiB compiler arena
++ * (patches/034) itself cannot be allocated with the current persistent
++ * startup footprint, not merely that a diagnostic write failed to
++ * complete. reviews/112 does not direct shrinking the arena further;
++ * it instead traced two independent prior hardware transcripts
++ * (reviews/099, reviews/103), both showing standard's user_streams
++ * MINIT is the operation that consumes the final 4 KiB heap page the
++ * compiler arena now needs (break 0x2007f000 with 4,096 bytes
++ * remaining before user_streams, break 0x20080000 with 0 bytes
++ * remaining after). PHP_MINIT_FUNCTION(user_streams)
++ * (main/streams/userspace.c) registers the userspace stream-wrapper
++ * resource destructor and the register_userspace_symbols() constants;
++ * it has no matching MSHUTDOWN, RINIT, or RSHUTDOWN submodule call
++ * requiring lifecycle symmetry (confirmed: grep for
++ * "SUBMODULE(user_streams)" across this file finds exactly the one
++ * MINIT call site below and no others). The three PHP-visible
++ * userspace stream-wrapper functions this submodule's registration
++ * enables -- stream_wrapper_register() (aliased as
++ * stream_register_wrapper()), stream_wrapper_unregister(), and
++ * stream_wrapper_restore(), all defined in main/streams/userspace.c
++ * and listed in ext/standard's generated ext_functions[] table -- are
++ * NOT present in this build's active curated function table
++ * (MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS's
++ * microphp_diag_curated_standard_functions[], which exposes only
++ * count() and strtoupper()), so no PHP-visible API in this candidate
++ * can reach the userspace stream-wrapper machinery this submodule
++ * would have registered. User-defined stream wrappers are outside the
++ * current minimum embedded PHP execution target. See
++ * reviews/112-codex-review-stage-109-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++	microphp_heap_report("standard MINIT: skipped user_streams (diagnostic)");
++#else
+@@ -536,0 +574 @@
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE */
