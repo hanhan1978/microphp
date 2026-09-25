@@ -38,3 +38,4 @@
 037-skip-standard-http-url-wrapper-diag.patch
 038-skip-standard-ftp-url-wrapper-diag.patch
 039-post-minit-heap-reports.patch
+040-extend-post-minit-heap-reports.patch

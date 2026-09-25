@@ -1,0 +1,177 @@
+Subject: Extend post-MINIT heap telemetry across the zend_startup_extensions-to-zend_finalize_system_id sequence
+
+reviews/130 accepted Stage 129 (the post-MINIT heap-report telemetry
+added around zend_startup_modules()/zend_finalize_system_id()/
+zend_post_startup() and the embed_init() MINIT/RINIT boundary) for
+hardware validation. reviews/132 reported the real hardware transcript
+(reviews/131): the final page is still free immediately after
+zend_startup_modules() returns (brk=0x2007f000,
+remaining_to_stack_limit=4096, sbrk_calls=43), but has already been
+acquired by the very next post-MINIT report, immediately before
+zend_finalize_system_id() (brk=0x20080000, remaining_to_stack_limit=0,
+sbrk_calls=44). Every later report stays at brk=0x20080000, and
+request startup still reaches MP:ZA:IC:B with MP:IC:ARENA absent. This
+conclusively rules out zend_finalize_system_id() itself,
+module_initialized, zend_post_startup(), the return to the embed SAPI,
+the embed request-field assignments, and the existing request-entry
+report as the initial page-acquisition boundary, and narrows the
+unmeasured window to the seven operations between the two decisive
+reports: zend_startup_extensions(), zend_collect_module_handlers(),
+the optional sapi_module.additional_functions registration block,
+zend_disable_functions(), the Core module version/info_func
+assignment block, zend_observer_post_startup(), and
+zend_init_internal_run_time_cache().
+
+reviews/132 directed extending the existing
+MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS diagnostic (no new flag) with
+allocation-free microphp_heap_report() calls immediately before and
+after each of those seven operations or logical blocks, bracketing the
+two conditional blocks (additional_functions and the Core module
+lookup) so each reports whether its inner branch was taken or skipped,
+without changing either condition or any other behavior.
+
+Added, all under the existing MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
+flag in main/main.c's php_module_startup(), in unchanged operation
+order:
+
+- Before/after zend_startup_extensions().
+- Before/after zend_collect_module_handlers().
+- Before the sapi_module.additional_functions block, a new
+  MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS-guarded local
+  `bool microphp_diag_additional_functions_taken = false;` is declared
+  and set true only inside the existing nested
+  `if (sapi_module.additional_functions)` / `if ((module = ...
+  "standard" ...) != NULL)` block, immediately after its existing three
+  statements (EG(current_module) assignment,
+  zend_register_functions(), EG(current_module) reset) — none of which
+  are touched. One report after the whole block reads that flag to
+  report "(taken)" or "(skipped)". Neither if-condition is changed.
+- Before/after zend_disable_functions().
+- Before the Core module lookup/assignment block, the same pattern:
+  a guarded local `bool microphp_diag_core_module_report_taken =
+  false;`, set true only inside the existing
+  `if ((module = zend_hash_str_find_ptr(&module_registry, "core", ...))
+  != NULL)` block, immediately after its existing two assignments
+  (module->version, module->info_func) — neither touched. One report
+  after the block reads that flag to report "(taken)" or "(skipped)".
+- Before/after zend_observer_post_startup().
+- Before/after zend_init_internal_run_time_cache().
+
+All sixteen diagnostic macros from Stage 129 remain unchanged and
+active for this candidate; no seventeenth flag was introduced, per
+reviews/132's explicit instruction to extend the existing flag only.
+
+Verified directly from the diff: every hunk either inserts a new
+#ifdef-guarded report call between unchanged statements, or inserts a
+guarded local-variable declaration and a single guarded assignment
+strictly inside an existing conditional block's existing statement
+list, immediately after the block's last unchanged statement. No
+existing statement is deleted, reordered, or modified; neither
+if-condition (`sapi_module.additional_functions`, nor the
+zend_hash_str_find_ptr(..., "core", ...) lookup) is changed. With
+MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS undefined, every insertion
+collapses to nothing and this file is byte-for-byte identical to its
+patches/039 state. The Stage 129 reports (before/after
+zend_startup_modules, zend_finalize_system_id/module_initialized, and
+zend_post_startup, plus the two embed_init() reports in
+sapi/embed/php_embed.c) are untouched. The Stage 101 4 KiB compiler
+arena, the HTTP/FTP URL-wrapper omissions, and every other previously
+accepted diagnostic are untouched.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation, extending the existing MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
+switch alongside the fifteen other diagnostic switches already active
+in this candidate (patches/029, 030, 031, 034, 035, 036, 037, 038, and
+the curated/omission flags from patches/024-027), per reviews/132's
+explicit instruction, no hardware flash was performed in this
+implementation stage.
+--- a/main/main.c
++++ b/main/main.c
+@@ -2602,33 +2602,87 @@
+ 	fflush(stdout);
+ 
+ 	/* start Zend extensions */
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: before zend_startup_extensions");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 	zend_startup_extensions();
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: after zend_startup_extensions");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: before zend_collect_module_handlers");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 	zend_collect_module_handlers();
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: after zend_collect_module_handlers");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 
+ 	/* register additional functions */
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	bool microphp_diag_additional_functions_taken = false;
++	microphp_heap_report("php_module_startup: before additional_functions");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 	if (sapi_module.additional_functions) {
+ 		if ((module = zend_hash_str_find_ptr(&module_registry, "standard", sizeof("standard")-1)) != NULL) {
+ 			EG(current_module) = module;
+ 			zend_register_functions(NULL, sapi_module.additional_functions, NULL, MODULE_PERSISTENT);
+ 			EG(current_module) = NULL;
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++			microphp_diag_additional_functions_taken = true;
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 		}
+ 	}
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report(microphp_diag_additional_functions_taken
++		? "php_module_startup: after additional_functions (taken)"
++		: "php_module_startup: after additional_functions (skipped)");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 
+ 	/* disable certain functions as requested by php.ini */
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: before zend_disable_functions");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 	zend_disable_functions(INI_STR("disable_functions"));
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: after zend_disable_functions");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 
+ 	/* make core report what it should */
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	bool microphp_diag_core_module_report_taken = false;
++	microphp_heap_report("php_module_startup: before core module report");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 	if ((module = zend_hash_str_find_ptr(&module_registry, "core", sizeof("core")-1)) != NULL) {
+ 		module->version = PHP_VERSION;
+ 		module->info_func = PHP_MINFO(php_core);
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++		microphp_diag_core_module_report_taken = true;
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 	}
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report(microphp_diag_core_module_report_taken
++		? "php_module_startup: after core module report (taken)"
++		: "php_module_startup: after core module report (skipped)");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 
+ 	/* freeze the list of observer fcall_init handlers */
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: before zend_observer_post_startup");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 	zend_observer_post_startup();
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: after zend_observer_post_startup");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 
+ 	/* freeze the list of persistent internal functions */
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: before zend_init_internal_run_time_cache");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 	zend_init_internal_run_time_cache();
++#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
++	microphp_heap_report("php_module_startup: after zend_init_internal_run_time_cache");
++#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
+ 
+ 	/* Extensions that add engine hooks after this point do so at their own peril */
+ #ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
