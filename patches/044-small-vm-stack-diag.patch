@@ -1,0 +1,118 @@
+Subject: Add a reversible small initial Zend VM-stack page diagnostic
+
+reviews/150 accepted Stage 149 (the standard url_scanner_ex
+four-lifecycle omission, patches/043) for hardware validation.
+reviews/152 reported the real hardware transcript (reviews/151): the
+new omission branch executed and retained the page Stage 141 recovered
+(break 0x2007e000, 8,192 bytes remaining, 42 sbrk calls), which held
+through standard MINIT completion, module startup, request-startup
+entry, interned-string activation, output activation,
+zend_activate() entry, and gc_reset() completion. For the first time,
+every init_compiler() marker appeared in order (MP:ZA:IC:B,
+MP:IC:ARENA, MP:IC:DATA, MP:IC:RSRC, MP:IC:STREAM, MP:IC:EXIT,
+MP:ZA:IC:A) -- conclusive proof init_compiler() completed on real
+RP2350 hardware.
+
+Immediately afterward, with break 0x20080000 and zero bytes remaining
+to the configured stack limit, the next operation, init_executor(),
+failed: "malloc 262144 failed to allocate memory". The review
+confirmed the exact request size matches Zend's default VM-stack page:
+ZEND_VM_STACK_PAGE_SLOTS is 16*1024, a 32-bit zval is 16 bytes, and
+16,384*16 = 262,144 bytes. init_executor() calls zend_vm_stack_init(),
+which allocates one default page of that size -- a stock
+desktop/server default that can never fit in the remaining RP2350
+SRAM. This is the first proven executor blocker.
+
+Source review found Zend already provides
+zend_vm_stack_init_ex(size_t page_size): it requires a positive
+power-of-two size, stores it in EG(vm_stack_page_size), allocates the
+first page of exactly that size, and preserves the normal paged-growth
+mechanism (zend_vm_stack_extend() adds another page later when a call
+frame does not fit). reviews/152 directed a 4 KiB initial page as a
+reasonable first embedded diagnostic size -- a valid power of two that
+retains paged growth and supports far more than the minimal test
+script's initial call-frame requirement, without reserving 256 KiB up
+front. The review noted the Stage 149 compiler arena's 4 KiB logical
+request already consumed the currently available region via an 8 KiB
+sbrk increment, so this 4 KiB VM-stack candidate may still fail until
+another page is recovered -- that does not change the source decision,
+and this change must be tested in isolation before another memory
+reduction is selected.
+
+reviews/152 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_SMALL_VM_STACK, that replaces only the
+zend_vm_stack_init() call in Zend/zend_execute_API.c's
+init_executor() with zend_vm_stack_init_ex(4 * 1024), immediately
+followed by one allocation-free compact marker, "MP:IE:VMSTACK",
+reusing the existing microphp_compact_marker() helper, placed before
+the following zend_hash_init(&EG(symbol_table), ...) call so hardware
+can distinguish failure of the VM-stack page itself from a later
+executor allocation. The original zend_vm_stack_init() call is
+preserved unchanged in the #else branch.
+
+Added in Zend/zend_execute_API.c's init_executor(): the single
+zend_vm_stack_init(); statement is wrapped in
+#ifdef MICROPHP_DIAG_SMALL_VM_STACK / #else / #endif. Under the
+diagnostic, a local extern void microphp_compact_marker(const char
+*marker); declaration (this file has no prior declaration of it) is
+followed by zend_vm_stack_init_ex(4 * 1024); and one
+microphp_compact_marker("MP:IE:VMSTACK") call. Under #else, the
+original zend_vm_stack_init() call is byte-for-byte unchanged. No
+other statement in init_executor() -- before or after this one -- is
+touched: ZEND_VM_STACK_PAGE_SLOTS is not redefined, zend_vm_stack_init_ex()
+and zend_vm_stack_extend() are not modified, call-frame sizing is
+untouched, and the Stage 101 compiler arena, allocator behavior, and
+stack boundary are all unchanged.
+
+Verified directly from the diff: exactly one call site is touched, a
+pure #ifdef/#else/#endif wrap around one pre-existing statement with
+that statement preserved verbatim in #else; nothing is deleted,
+reordered, or altered elsewhere in the function. With
+MICROPHP_DIAG_SMALL_VM_STACK undefined, this file is byte-for-byte
+identical to its pre-patches/044 state.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/152's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/Zend/zend_execute_API.c
++++ b/Zend/zend_execute_API.c
+@@ -149,7 +149,38 @@
+ 	EG(error_handling) = EH_NORMAL;
+ 	EG(flags) = EG_FLAGS_INITIAL;
+ 
++#ifdef MICROPHP_DIAG_SMALL_VM_STACK
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/152).
++	 * reviews/152 reported the real hardware transcript for Stage 149:
++	 * skipping standard's url_scanner_ex MINIT retained the page Stage
++	 * 141 recovered (break 0x2007e000, 8,192 bytes remaining, 42 sbrk
++	 * calls), which held through request-startup entry, interned-string
++	 * activation, output activation, zend_activate() entry, and
++	 * gc_reset() completion. For the first time every init_compiler()
++	 * marker appeared in order (MP:ZA:IC:B, MP:IC:ARENA, MP:IC:DATA,
++	 * MP:IC:RSRC, MP:IC:STREAM, MP:IC:EXIT, MP:ZA:IC:A) -- conclusive
++	 * proof init_compiler() completed on real RP2350 hardware.
++	 * Immediately afterward, with break 0x20080000 and zero bytes
++	 * remaining to the configured stack limit, init_executor() failed:
++	 * "malloc 262144 failed to allocate memory". 262,144 bytes is
++	 * exactly ZEND_VM_STACK_PAGE_SLOTS (16*1024) 32-bit zvals (16 bytes
++	 * each) -- the stock default VM-stack page zend_vm_stack_init()
++	 * allocates via zend_vm_stack_init_ex() with no argument, which can
++	 * never fit in the remaining RP2350 SRAM. Zend already provides
++	 * zend_vm_stack_init_ex(size_t page_size), which stores the given
++	 * size in EG(vm_stack_page_size), allocates one page of exactly
++	 * that size, and preserves the normal paged-growth mechanism
++	 * (zend_vm_stack_extend() adds another page later if a call frame
++	 * does not fit) -- this diagnostic changes only the initial page
++	 * size, not the growth mechanism, call-frame sizing, or
++	 * ZEND_VM_STACK_PAGE_SLOTS itself. See
++	 * reviews/152-codex-review-stage-149-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++	zend_vm_stack_init_ex(4 * 1024);
++	microphp_compact_marker("MP:IE:VMSTACK");
++#else
+ 	zend_vm_stack_init();
++#endif /* MICROPHP_DIAG_SMALL_VM_STACK */
+ 
+ 	zend_hash_init(&EG(symbol_table), 64, NULL, ZVAL_PTR_DTOR, 0);
+ 
