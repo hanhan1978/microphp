@@ -39,3 +39,4 @@
 038-skip-standard-ftp-url-wrapper-diag.patch
 039-post-minit-heap-reports.patch
 040-extend-post-minit-heap-reports.patch
+041-skip-embed-dl-function.patch
