@@ -1,0 +1,162 @@
+Subject: Add a reversible standard url_scanner_ex four-lifecycle omission diagnostic
+
+reviews/146 accepted Stage 145 (the build-only eighteen-flag
+standard-MINIT telemetry candidate, no source change) for hardware
+validation. reviews/148 reported the real hardware transcript
+(reviews/147): the `user_filters` skip still executed, leaving the
+break at 0x2007e000 (8,192 bytes remaining, 42 sbrk calls). The
+detailed reports then showed before/after `dir`, `array`, and `assert`
+all unchanged at 0x2007e000, but before `url_scanner_ex` was
+0x2007e000/8,192/42 and after `url_scanner_ex` was 0x2007f000/4,096/43
+-- uniquely identifying `BASIC_MINIT_SUBMODULE(url_scanner_ex)` as the
+operation that obtains the page Stage 141 recovered. `exec` then left
+the break unchanged. The rest of startup again reached "MP:ZA:IC:B",
+then failed the unchanged 4 KiB compiler arena ("malloc 4096 failed";
+"MP:IC:ARENA" absent).
+
+Source inspection in the review found `PHP_MINIT_FUNCTION(url_scanner_ex)`
+(ext/standard/url_scanner_ex.re) registers the `url_rewriter.tags` and
+`url_rewriter.hosts` INI entries for the automatic URL/form-rewriting
+subsystem (session-ID propagation via `output_add_rewrite_var()` and
+`output_reset_rewrite_vars()`). Neither public function is in this
+build's active curated function table, and the session extension is
+disabled in this minimal build, so no internal caller reaches the URL
+scanner. Automatic URL rewriting is outside the current minimum
+embedded PHP execution target. Unlike `user_filters` (Stage 141),
+`url_scanner_ex` has all four lifecycle calls in
+ext/standard/basic_functions.c -- `BASIC_MINIT_SUBMODULE`,
+`BASIC_MSHUTDOWN_SUBMODULE`, `BASIC_RINIT_SUBMODULE`, and
+`BASIC_RSHUTDOWN_SUBMODULE` -- so reviews/148 directed guarding all
+four call sites with the same flag, never calling any of the latter
+three without the MINIT that registers the subsystem.
+
+reviews/148 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE, that replaces only
+BASIC_MINIT_SUBMODULE(url_scanner_ex) with an allocation-free heap
+report ("standard MINIT: skipped url_scanner_ex (diagnostic)"), skips
+the matching MSHUTDOWN/RINIT/RSHUTDOWN calls under the same flag with
+no additional markers, reuses the existing microphp_heap_report()
+declaration and implementation (a local extern declaration at the
+MINIT site, since neither detailed telemetry flag is active in this
+candidate), and leaves ext/standard/url_scanner_ex.re, its generated C
+source/build entry, url_scanner_ex.h, main/output.c's functions, INI
+definitions, and all public/internal URL-scanner functions otherwise
+untouched.
+
+Added in ext/standard/basic_functions.c, all four lifecycle call sites
+wrapped in #ifdef MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE /
+#else / #endif, mirroring the pattern patches/042 established for
+user_filters:
+
+- PHP_MINIT_FUNCTION(basic)'s BASIC_MINIT_SUBMODULE(url_scanner_ex):
+  under the diagnostic, skipped and replaced by one
+  microphp_heap_report() marker; under #else, unchanged.
+- PHP_MSHUTDOWN_FUNCTION(basic)'s
+  BASIC_MSHUTDOWN_SUBMODULE(url_scanner_ex): under the diagnostic,
+  skipped entirely (no report); under #else, unchanged.
+- PHP_RINIT_FUNCTION(basic)'s BASIC_RINIT_SUBMODULE(url_scanner_ex):
+  under the diagnostic, skipped entirely (no report); under #else,
+  unchanged.
+- PHP_RSHUTDOWN_FUNCTION(basic)'s
+  BASIC_RSHUTDOWN_SUBMODULE(url_scanner_ex): under the diagnostic,
+  skipped entirely (no report); under #else, unchanged.
+- All other MINIT/MSHUTDOWN/RINIT/RSHUTDOWN submodule calls, every
+  previously accepted diagnostic, the Stage 101 4 KiB compiler arena,
+  and the compact compiler markers are untouched.
+
+Verified directly from the diff: exactly four call sites are touched,
+each a pure #ifdef/#else/#endif wrap around one pre-existing statement
+with that statement preserved verbatim in #else; nothing is deleted,
+reordered, or altered outside those four wraps. With
+MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE undefined, this file
+is byte-for-byte identical to its patches/042 state at all four sites.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/148's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -621,7 +621,37 @@
+ #endif
+ 	BASIC_MINIT_SUBMODULE(array)
+ 	BASIC_MINIT_SUBMODULE(assert)
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/148).
++ * reviews/148 reported the real hardware transcript for Stage 145's
++ * eighteen-flag standard-MINIT telemetry build: before/after `dir`,
++ * `array`, and `assert` all left the heap break unchanged at
++ * `0x2007e000` (8,192 bytes remaining, 42 sbrk calls), but before
++ * `url_scanner_ex` was `0x2007e000`/8,192/42 and after
++ * `url_scanner_ex` was `0x2007f000`/4,096/43 -- uniquely identifying
++ * `BASIC_MINIT_SUBMODULE(url_scanner_ex)` as the operation that
++ * obtains the page Stage 141's `user_filters` omission recovered.
++ * `exec` then left the break unchanged. The rest of startup again
++ * reached "MP:ZA:IC:B", then failed the unchanged 4 KiB compiler
++ * arena ("malloc 4096 failed"; "MP:IC:ARENA" absent).
++ * `PHP_MINIT_FUNCTION(url_scanner_ex)` (ext/standard/url_scanner_ex.re)
++ * registers the `url_rewriter.tags` and `url_rewriter.hosts` INI
++ * entries for this project's automatic URL/form rewriting subsystem
++ * (session-ID propagation via `output_add_rewrite_var()` and
++ * `output_reset_rewrite_vars()`); neither public function is in this
++ * build's active curated function table, and the session extension is
++ * disabled in this minimal build, so its internal calls into the URL
++ * scanner are not linked as a live consumer. Automatic URL rewriting
++ * is outside the current minimum embedded PHP execution target.
++ * Unlike `user_filters` (Stage 141), `url_scanner_ex` has all four
++ * lifecycle calls -- MINIT, MSHUTDOWN, RINIT, and RSHUTDOWN -- each
++ * guarded by this same flag below so none runs without its MINIT. See
++ * reviews/148-codex-review-stage-145-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++	microphp_heap_report("standard MINIT: skipped url_scanner_ex (diagnostic)");
++#else
+ 	BASIC_MINIT_SUBMODULE(url_scanner_ex)
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE */
+ #ifdef PHP_CAN_SUPPORT_PROC_OPEN
+ 	BASIC_MINIT_SUBMODULE(proc_open)
+ #endif
+@@ -754,7 +784,14 @@
+ 	BASIC_MSHUTDOWN_SUBMODULE(browscap)
+ 	BASIC_MSHUTDOWN_SUBMODULE(array)
+ 	BASIC_MSHUTDOWN_SUBMODULE(assert)
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/148).
++	 * MINIT was skipped above under this same flag; the matching
++	 * MSHUTDOWN must not run without it. No report needed here -- see
++	 * the MINIT site's comment above for the full rationale. */
++#else
+ 	BASIC_MSHUTDOWN_SUBMODULE(url_scanner_ex)
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE */
+ #ifdef MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE
+ 	microphp_heap_report("standard MSHUTDOWN: skipped file (diagnostic)");
+ #else
+@@ -801,7 +838,14 @@
+ #else
+ 	BASIC_RINIT_SUBMODULE(dir)
+ #endif /* MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE */
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/148).
++	 * MINIT was skipped above under this same flag; the matching
++	 * RINIT must not run without it. No report needed here -- see the
++	 * MINIT site's comment above for the full rationale. */
++#else
+ 	BASIC_RINIT_SUBMODULE(url_scanner_ex)
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE */
+ 
+ 	/* Initialize memory for last http headers */
+ 	ZVAL_UNDEF(&BG(last_http_headers));
+@@ -855,7 +899,14 @@
+ 	BASIC_RSHUTDOWN_SUBMODULE(syslog);
+ #endif
+ 	BASIC_RSHUTDOWN_SUBMODULE(assert)
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/148).
++	 * MINIT was skipped above under this same flag; the matching
++	 * RSHUTDOWN must not run without it. No report needed here -- see
++	 * the MINIT site's comment above for the full rationale. */
++#else
+ 	BASIC_RSHUTDOWN_SUBMODULE(url_scanner_ex)
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE */
+ 	BASIC_RSHUTDOWN_SUBMODULE(streams)
+ #ifdef PHP_WIN32
+ 	BASIC_RSHUTDOWN_SUBMODULE(win32_core_globals)

@@ -41,3 +41,4 @@
 040-extend-post-minit-heap-reports.patch
 041-skip-embed-dl-function.patch
 042-skip-standard-user-filters-submodule-diag.patch
+043-skip-standard-url-scanner-submodule-diag.patch

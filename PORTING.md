@@ -1352,14 +1352,40 @@
   and guarding the matching `RSHUTDOWN` call with the same flag so it is
   never invoked without its MINIT — unlike `user_streams` (Stage 113),
   `user_filters` has a real `RSHUTDOWN` submodule call requiring this
-  symmetry. This is the next, not-yet-observed-on-hardware target — per
-  reviews/140's own instruction, Stage 141 is a build-only implementation
-  stage with no hardware flash. The pre-Core heap picture remains fully
-  reconciled (`zend_startup()` 151,552 bytes; PHP-core plus Zend
-  ini-entry registration 147,456 bytes; internal extension registration
-  culminating in `standard` 86,016 bytes, now curated). Source execution
-  and a validated device interaction model remain unverified.
-- 42 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  symmetry. Stage 141's hardware run (reviews/142/144) confirmed the
+  `user_filters` skip works, recovering one page (break `0x2007e000`,
+  8,192 bytes remaining, 42 `sbrk` calls) that held through the
+  existing `dir` reports — but a later standard-MINIT operation
+  between `dir` and the existing `user_streams` skip marker consumed
+  that page before the compiler arena ran, leaving `MP:IC:ARENA`
+  absent once again. reviews/144 directed a telemetry-only
+  localization run rather than a new omission: Stage 145 re-enabled
+  the existing `MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS` flag
+  (`patches/028`, no new patch) for one high-volume build. Its
+  hardware run (reviews/146/148) was decisive: before/after `dir`,
+  `array`, and `assert` all left the break unchanged, but before
+  `url_scanner_ex` was `0x2007e000`/8,192/42 and after
+  `url_scanner_ex` was `0x2007f000`/4,096/43 — uniquely identifying
+  `BASIC_MINIT_SUBMODULE(url_scanner_ex)` as the operation that
+  obtains the page. `PHP_MINIT_FUNCTION(url_scanner_ex)` registers the
+  `url_rewriter.tags`/`url_rewriter.hosts` INI entries for automatic
+  URL/form rewriting (session-ID propagation); neither public function
+  is in the active curated table, and the disabled session extension
+  has no internal caller into it. Unlike `user_filters`,
+  `url_scanner_ex` has all four lifecycle calls — MINIT, MSHUTDOWN,
+  RINIT, and RSHUTDOWN — so Stage 149 adds
+  `MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE`, skipping MINIT
+  (replaced by one heap report) and guarding the other three call
+  sites with the same flag, none invoked without the MINIT that
+  registers the subsystem. This is the next, not-yet-observed-on-hardware
+  target — per reviews/148's own instruction, Stage 149 is a
+  build-only implementation stage with no hardware flash. The pre-Core
+  heap picture remains fully reconciled (`zend_startup()` 151,552
+  bytes; PHP-core plus Zend ini-entry registration 147,456 bytes;
+  internal extension registration culminating in `standard` 86,016
+  bytes, now curated). Source execution and a validated device
+  interaction model remain unverified.
+- 43 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1400,8 +1426,9 @@
   `patches/039-post-minit-heap-reports.patch`,
   `patches/040-extend-post-minit-heap-reports.patch`,
   `patches/041-skip-embed-dl-function.patch`,
-  `patches/042-skip-standard-user-filters-submodule-diag.patch` (all
-  twenty-four temporary runtime diagnostic instrumentation, intended for
+  `patches/042-skip-standard-user-filters-submodule-diag.patch`,
+  `patches/043-skip-standard-url-scanner-submodule-diag.patch` (all
+  twenty-five temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
