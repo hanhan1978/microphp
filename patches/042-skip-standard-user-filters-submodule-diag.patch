@@ -1,0 +1,158 @@
+Subject: Add a reversible standard user_filters MINIT/RSHUTDOWN omission diagnostic
+
+reviews/138 accepted Stage 137 (the embed SAPI dl() additional-function
+omission, patches/041) for hardware validation. reviews/140 reported
+the real hardware transcript (reviews/139): the dl() omission worked
+and retained one page (break 0x2007f000, 4,096 bytes remaining, 43
+sbrk calls unchanged through standard MINIT completion, embed MINIT
+completion, request-startup entry, interned-string activation, output
+activation, zend_activate() entry, and gc_reset() completion),
+"MP:ZA:IC:B" then appeared, but the unchanged 4 KiB compiler arena
+(zend_arena_create(4 * 1024), patches/034) still failed to allocate
+("malloc 4096 failed"; "MP:IC:ARENA" absent). The review concluded a
+4,096-byte malloc against exactly 4,096 reported bytes remaining
+cannot succeed once allocator bookkeeping/alignment and the strict
+heap/stack boundary are accounted for, and directed recovering one
+additional 4 KiB page rather than shrinking the arena again or
+weakening the stack limit.
+
+Two independent earlier RP2350 hardware transcripts
+(reviews/099-stage-097-raw-serial.log lines 97-102,
+reviews/103-stage-101-raw-serial.log lines 97-102) reproducibly show
+standard's user_filters MINIT is the operation that obtains this
+project's fourth-from-last 4 KiB heap page (break 0x2007e000 with
+8,192 bytes remaining before user_filters, break 0x2007f000 with 4,096
+bytes remaining after). PHP_MINIT_FUNCTION(user_filters)
+(ext/standard/user_filters.c) registers the php_user_filter class, the
+StreamBucket class, two resource destructors, and the six PSFS_*
+constants; none of its PHP-visible bucket/user-filter functions are in
+this build's active curated function table
+(MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS's
+microphp_diag_curated_standard_functions[], which exposes only
+count() and strtoupper()), so no PHP-visible API in this candidate can
+reach the user-filter machinery this submodule would have registered.
+User-defined stream filters are outside the current minimum embedded
+PHP execution target. Unlike the previously omitted user_streams
+submodule (patches/036), user_filters has a matching
+BASIC_RSHUTDOWN_SUBMODULE(user_filters) call, so reviews/140 directed
+guarding both the MINIT and RSHUTDOWN call sites with the same flag,
+never calling RSHUTDOWN without its matching MINIT.
+
+reviews/140 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE, that replaces only
+BASIC_MINIT_SUBMODULE(user_filters) with an allocation-free heap
+report ("standard MINIT: skipped user_filters (diagnostic)"), guards
+the matching BASIC_RSHUTDOWN_SUBMODULE(user_filters) so it is not
+called when its MINIT was skipped (keeping the original call
+byte-for-byte in the #else branch, no shutdown marker needed), reuses
+the existing microphp_heap_report() declaration and implementation
+(with a local extern declaration at this diagnostic's own site, since
+neither MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS nor
+MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS is active in this candidate and
+this file's other unconditional declarations are each individually
+flag-guarded), and leaves ext/standard/user_filters.c itself fully
+compiled and unmodified -- no function, class, constant, source entry,
+or generated arginfo removed.
+
+Added in ext/standard/basic_functions.c:
+
+- PHP_MINIT_FUNCTION(basic)'s BASIC_MINIT_SUBMODULE(user_filters) call
+  is wrapped in
+  #ifdef MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE / #else /
+  #endif, mirroring the pattern patches/036 established for
+  user_streams: under the diagnostic, the submodule MINIT call is
+  skipped entirely and replaced by one microphp_heap_report() marker;
+  under #else, the original BASIC_MINIT_SUBMODULE(user_filters) line
+  is unchanged.
+- PHP_RSHUTDOWN_FUNCTION(basic)'s
+  BASIC_RSHUTDOWN_SUBMODULE(user_filters) call is wrapped in the same
+  #ifdef/#else/#endif: under the diagnostic, the call is skipped
+  entirely (no replacement statement -- RSHUTDOWN must not run without
+  its MINIT); under #else, the original call is unchanged.
+- All other MINIT/RSHUTDOWN submodule calls
+  (var, file, browscap, standard_filters, password, image, and every
+  other entry in both lists), every previously accepted diagnostic,
+  the Stage 101 4 KiB compiler arena, and the compact compiler markers
+  are untouched.
+
+Verified directly from the diff: exactly two call sites are touched,
+each a pure #ifdef/#else/#endif wrap around one pre-existing statement
+with that statement preserved verbatim in #else; nothing is deleted,
+reordered, or altered outside those two wraps. With
+MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE undefined, this
+file is byte-for-byte identical to its patches/041 state at both
+sites.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation, joining the sixteen other diagnostic switches already
+active in this candidate for seventeen total. Per reviews/140's
+explicit instruction, no hardware flash was performed in this
+implementation stage.
+
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -547,7 +547,47 @@
+ #endif /* MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE */
+ 	BASIC_MINIT_SUBMODULE(browscap)
+ 	BASIC_MINIT_SUBMODULE(standard_filters)
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE
++/* MicroPHP: temporary, off-by-default diagnostic (reviews/140).
++ * reviews/140 reported the real hardware transcript for Stage 137 (the
++ * embed SAPI dl() additional-function omission, patches/041): the
++ * omission retained one page (break 0x2007f000, 4,096 bytes remaining,
++ * 43 sbrk calls unchanged through standard MINIT completion, embed
++ * MINIT completion, request-startup entry, interned-string activation,
++ * output activation, zend_activate() entry, and gc_reset() completion),
++ * "MP:ZA:IC:B" then appeared, but the unchanged 4 KiB compiler arena
++ * (zend_arena_create(4 * 1024), patches/034) still failed to allocate
++ * ("malloc 4096 failed"; "MP:IC:ARENA" absent). The review concluded a
++ * 4,096-byte malloc against 4,096 reported bytes remaining cannot
++ * succeed once allocator bookkeeping/alignment and the strict
++ * heap/stack boundary are accounted for, and directed recovering one
++ * additional 4 KiB page rather than shrinking the arena again or
++ * weakening the stack limit. Two independent earlier RP2350 hardware
++ * transcripts (reviews/099-stage-097-raw-serial.log lines 97-102,
++ * reviews/103-stage-101-raw-serial.log lines 97-102) reproducibly show
++ * `standard`'s user_filters MINIT is the operation that obtains this
++ * project's fourth-from-last 4 KiB heap page (break 0x2007e000 with
++ * 8,192 bytes remaining before user_filters, break 0x2007f000 with
++ * 4,096 bytes remaining after). PHP_MINIT_FUNCTION(user_filters)
++ * (ext/standard/user_filters.c) registers the php_user_filter class,
++ * the StreamBucket class, two resource destructors, and the six
++ * PSFS_* constants; none of its PHP-visible bucket/user-filter
++ * functions are present in this build's active curated function table
++ * (MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS's
++ * microphp_diag_curated_standard_functions[], which exposes only
++ * count() and strtoupper()), so no PHP-visible API in this candidate
++ * can reach the user-filter machinery this submodule would have
++ * registered. User-defined stream filters are outside the current
++ * minimum embedded PHP execution target. Unlike user_streams
++ * (patches/036), user_filters has a matching
++ * BASIC_RSHUTDOWN_SUBMODULE(user_filters) call below, guarded by this
++ * same flag so it is never called without its MINIT. See
++ * reviews/140-codex-review-stage-137-hardware.md. */
++extern void microphp_heap_report(const char *phase);
++	microphp_heap_report("standard MINIT: skipped user_filters (diagnostic)");
++#else
+ 	BASIC_MINIT_SUBMODULE(user_filters)
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE */
+ 	BASIC_MINIT_SUBMODULE(password)
+ 	BASIC_MINIT_SUBMODULE(image)
+ 
+@@ -827,7 +867,16 @@
+ 		BG(user_tick_functions) = NULL;
+ 	}
+ 
++#ifdef MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/140).
++	 * MINIT was skipped above under this same flag; the matching
++	 * RSHUTDOWN must not run without it (unlike user_streams,
++	 * user_filters has a real RSHUTDOWN submodule call). No report
++	 * needed here -- see the MINIT site's comment above for the full
++	 * rationale. */
++#else
+ 	BASIC_RSHUTDOWN_SUBMODULE(user_filters)
++#endif /* MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE */
+ 	BASIC_RSHUTDOWN_SUBMODULE(browscap)
+ 
+ 	/* Free last http headers */

@@ -1309,12 +1309,57 @@
   continues to omit `MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS`. This
   is the next, not-yet-observed-on-hardware target — per reviews/124's
   own instruction, Stage 125 is a build-only implementation stage with
-  no hardware flash. The pre-Core heap picture remains fully reconciled
-  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
-  registration 147,456 bytes; internal extension registration
+  no hardware flash. Stage 125's hardware run (reviews/126/128) showed
+  both the HTTP and FTP URL-wrapper skips executing correctly, with the
+  final page still free through completion of standard MINIT — but
+  standard MINIT's caller went on to consume that page before
+  `php_request_startup()`, an unmeasured boundary the existing markers
+  could not localize. Stage 129 added `MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS`,
+  bracketing five points between `zend_startup_modules()` and the
+  existing request-entry report with allocation-free heap reports; its
+  hardware run (reviews/130/132) narrowed the boundary to somewhere
+  between `zend_startup_modules()`'s return and `zend_finalize_system_id()`.
+  Stage 133 extended the same flag with fourteen more reports bracketing
+  each of the seven intervening operations
+  (`zend_startup_extensions()`, `zend_collect_module_handlers()`, the
+  optional `additional_functions` registration, `zend_disable_functions()`,
+  the Core module lookup, `zend_observer_post_startup()`, and
+  `zend_init_internal_run_time_cache()`), also reporting whether the two
+  conditional blocks' branches were taken or skipped without changing
+  either condition. Its hardware run (reviews/134/136) was decisive: the
+  optional `additional_functions` registration is the operation that
+  acquires the page. Source inspection found the embed SAPI's
+  `additional_functions` table contains exactly one entry, `dl()` — dynamic
+  extension loading, unavailable and out of scope for this bare-metal
+  target. Stage 137 added `MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION`,
+  setting `php_embed_module.additional_functions` to `NULL` instead of
+  the table (leaving the table and `dl()`'s own implementation fully
+  compiled) and swapping out the now-purpose-complete
+  `MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS` telemetry. Its hardware run
+  (reviews/138/140) confirmed the omission works and recovers one page,
+  but the unchanged Stage 101 4 KiB compiler arena still failed to
+  allocate (`malloc 4096 failed`, `MP:IC:ARENA` absent) — a 4,096-byte
+  request against exactly 4,096 reported bytes remaining cannot succeed
+  once allocator bookkeeping/alignment and the strict heap/stack
+  boundary are accounted for, so one *additional* 4 KiB page is still
+  needed. Two independent earlier hardware transcripts
+  (reviews/099, reviews/103) reproducibly identify standard's
+  `user_filters` MINIT as the operation that obtains this project's
+  fourth-from-last 4 KiB page; none of its PHP-visible bucket/user-filter
+  functions are present in the active curated function table. Stage 141
+  adds `MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE`, skipping
+  only `PHP_MINIT_FUNCTION(user_filters)` (replaced by one heap report)
+  and guarding the matching `RSHUTDOWN` call with the same flag so it is
+  never invoked without its MINIT — unlike `user_streams` (Stage 113),
+  `user_filters` has a real `RSHUTDOWN` submodule call requiring this
+  symmetry. This is the next, not-yet-observed-on-hardware target — per
+  reviews/140's own instruction, Stage 141 is a build-only implementation
+  stage with no hardware flash. The pre-Core heap picture remains fully
+  reconciled (`zend_startup()` 151,552 bytes; PHP-core plus Zend
+  ini-entry registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source execution
   and a validated device interaction model remain unverified.
-- 38 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 42 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1351,8 +1396,12 @@
   `patches/035-compact-init-compiler-markers.patch`,
   `patches/036-skip-standard-user-streams-submodule-diag.patch`,
   `patches/037-skip-standard-http-url-wrapper-diag.patch`,
-  `patches/038-skip-standard-ftp-url-wrapper-diag.patch` (all
-  twenty temporary runtime diagnostic instrumentation, intended for
+  `patches/038-skip-standard-ftp-url-wrapper-diag.patch`,
+  `patches/039-post-minit-heap-reports.patch`,
+  `patches/040-extend-post-minit-heap-reports.patch`,
+  `patches/041-skip-embed-dl-function.patch`,
+  `patches/042-skip-standard-user-filters-submodule-diag.patch` (all
+  twenty-four temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
