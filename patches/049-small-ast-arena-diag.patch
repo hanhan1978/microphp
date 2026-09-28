@@ -1,0 +1,127 @@
+Subject: Add a reversible small initial Zend AST arena diagnostic
+
+reviews/174 accepted Stage 173 (the minimal eval-script platform
+diagnostic, no php-src patch) for hardware validation. reviews/176
+reported the real hardware transcript (reviews/175): PHP
+initialization and request initialization again completed, and the
+former 720-byte source-copy failure was gone, proving the shortened
+77-byte script was selected and copied. The new failure occurred
+after entry into the compilation path, before script output:
+"malloc 32768 failed to allocate memory".
+
+Source localization in the review traced this to zend_compile_string()
+(compile_string()) calling zend_compile(ZEND_EVAL_CODE); at the start
+of zend_compile() in Zend/zend_language_scanner.l (the canonical
+flex/re2c source; the corresponding Zend/zend_language_scanner.c is
+not tracked by php-src's own Git tree -- confirmed via
+`git -C php-src ls-files`, it is buildconf's re2c-generated artifact,
+regenerated fresh from the .l source by this project's own
+`scripts/build.sh prepare-php` step every time, after patches are
+applied -- so patching the .l source alone is both necessary and
+sufficient), the exact unconditional allocation is
+CG(ast_arena) = zend_arena_create(1024 * 32), exactly matching the
+observed 32,768-byte failure. This AST arena is distinct from the
+already-reduced 4 KiB CG(arena) init_compiler() creates
+(patches/034). The same 32 KiB call also appears in the separate
+zend_compile_string_to_ast() entry point, in the same file. Zend's
+normal arena allocation path grows by linking another arena block when
+the current block cannot satisfy an AST allocation, so 32 KiB is an
+initial growth quantum, not a semantic maximum.
+
+reviews/176 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_SMALL_AST_ARENA, that replaces both corresponding
+zend_arena_create(1024 * 32) calls -- in zend_compile() and in
+zend_compile_string_to_ast() -- with zend_arena_create(1024),
+preserving each original 32 KiB call byte-for-byte in its #else path.
+It further directed emitting one allocation-free compact marker,
+"MP:ZC:AST", immediately after zend_compile()'s AST arena is
+successfully created (a marker in zend_compile_string_to_ast() is
+unnecessary, since that entry point is not on this project's
+zend_eval_string() validation path), reusing the existing
+microphp_compact_marker() facility, and touching neither
+zend_arena_create() itself, zend_arena_alloc(), arena growth or
+destruction, AST nodes, parser/scanner logic, the 4 KiB compiler
+arena, the source script, the VM stack, allocator behavior, nor the
+stack boundary.
+
+Added, at each of the two call sites in Zend/zend_language_scanner.l:
+
+- zend_compile()'s CG(ast_arena) = zend_arena_create(1024 * 32);
+  statement is wrapped in
+  #ifdef MICROPHP_DIAG_SMALL_AST_ARENA / #else / #endif. Under the
+  diagnostic, a local extern void microphp_compact_marker(const char
+  *marker); declaration (this file had no prior declaration of it)
+  is followed by CG(ast_arena) = zend_arena_create(1024); and one
+  microphp_compact_marker("MP:ZC:AST") call; under #else, the original
+  32 KiB call is byte-for-byte unchanged.
+- zend_compile_string_to_ast()'s identical
+  CG(ast_arena) = zend_arena_create(1024 * 32); statement is wrapped
+  the same way, but with no marker call under the diagnostic (reusing
+  the already-declared microphp_compact_marker() prototype is
+  unnecessary here since no call is made); under #else, the original
+  32 KiB call is byte-for-byte unchanged.
+
+Verified directly from the diff: both touched call sites are pure
+#ifdef/#else/#endif wraps around one pre-existing statement each, with
+that statement preserved verbatim in #else; nothing is deleted,
+reordered, or altered outside those wraps. With
+MICROPHP_DIAG_SMALL_AST_ARENA undefined, this file is byte-for-byte
+identical to its pre-patches/049 state.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/176's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/Zend/zend_language_scanner.l
++++ b/Zend/zend_language_scanner.l
+@@ -597,7 +597,31 @@
+ 
+ 	CG(in_compilation) = 1;
+ 	CG(ast) = NULL;
++#ifdef MICROPHP_DIAG_SMALL_AST_ARENA
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/176).
++	 * reviews/176 reported the real hardware transcript for Stage 173:
++	 * PHP initialization and request initialization again completed,
++	 * and the former 720-byte source-copy failure was gone, proving
++	 * the shortened 77-byte script was selected and copied. The next
++	 * failure occurred after entry into the compilation path, before
++	 * script output: "malloc 32768 failed to allocate memory". Source
++	 * localization traced this to zend_compile()'s own unconditional
++	 * CG(ast_arena) = zend_arena_create(1024 * 32) -- distinct from
++	 * the already-reduced 4 KiB CG(arena) init_compiler() creates
++	 * (patches/034) -- exactly matching the observed failure. Zend's
++	 * normal arena allocation path grows by linking another arena
++	 * block when the current block cannot satisfy an AST allocation,
++	 * so 32 KiB is an initial growth quantum, not a semantic maximum.
++	 * This diagnostic reduces only the initial size to 1 KiB; growth,
++	 * zend_arena_alloc(), arena destruction, AST nodes, and
++	 * parser/scanner logic are all unchanged. See
++	 * reviews/176-codex-review-stage-173-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++	CG(ast_arena) = zend_arena_create(1024);
++	microphp_compact_marker("MP:ZC:AST");
++#else
+ 	CG(ast_arena) = zend_arena_create(1024 * 32);
++#endif /* MICROPHP_DIAG_SMALL_AST_ARENA */
+ 
+ 	if (!zendparse()) {
+ 		int last_lineno = CG(zend_lineno);
+@@ -685,7 +709,18 @@
+ 	zend_save_lexical_state(&original_lex_state);
+ 	zend_prepare_string_for_scanning(&code_zv, filename);
+ 	CG(ast) = NULL;
++#ifdef MICROPHP_DIAG_SMALL_AST_ARENA
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/176).
++	 * Same initial-size-only reduction as zend_compile()'s AST arena
++	 * above; see its comment for the full rationale. No marker needed
++	 * here (reviews/176): zend_compile_string_to_ast() is not on the
++	 * zend_eval_string() path this project's validation script
++	 * exercises, so MP:ZC:AST alone is sufficient to confirm the
++	 * reduced arena on hardware. */
++	CG(ast_arena) = zend_arena_create(1024);
++#else
+ 	CG(ast_arena) = zend_arena_create(1024 * 32);
++#endif /* MICROPHP_DIAG_SMALL_AST_ARENA */
+ 	LANG_SCNG(yy_state) = yycINITIAL;
+ 
+ 	if (zendparse() != 0) {

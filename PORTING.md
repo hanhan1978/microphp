@@ -1486,16 +1486,33 @@
   now also forwards the same `MICROPHP_DIAG_CFLAGS` environment
   variable `scripts/build.sh`'s `prepare-php` stage already uses,
   via `target_compile_options`, so a single build invocation's flag
-  set stays consistent across both halves of the build. This is the
-  next, not-yet-observed-on-hardware target — per reviews/172's own
-  instruction, Stage 173 is a build-only implementation stage with no
-  hardware flash. The pre-Core heap picture remains fully reconciled
-  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
-  registration 147,456 bytes; internal extension registration
-  culminating in `standard` 86,016 bytes, now curated). Source
-  execution and a validated device interaction model remain
-  unverified.
-- 48 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  set stays consistent across both halves of the build. Stage 173's
+  hardware run (reviews/174/176) confirmed the former 720-byte
+  source-copy failure was gone — the 77-byte script was selected and
+  copied, proving PHP now enters its own compilation path — but a new
+  failure occurred immediately after: `malloc 32768 failed`. Source
+  localization traced this to `zend_compile()`'s own unconditional
+  `CG(ast_arena) = zend_arena_create(1024 * 32)` in
+  `Zend/zend_language_scanner.l` (a second, separate arena from the
+  already-reduced 4 KiB `CG(arena)`, Stage 101), with the identical
+  32 KiB call also in `zend_compile_string_to_ast()`. Stage 177 adds
+  `MICROPHP_DIAG_SMALL_AST_ARENA`, reducing only the initial size of
+  both to 1 KiB (Zend's normal arena-growth path is unaffected) and
+  emitting one compact marker, `MP:ZC:AST`, right after
+  `zend_compile()`'s AST arena succeeds. `Zend/zend_language_scanner.c`
+  is not part of this — confirmed via `git -C php-src ls-files`, it is
+  not tracked by php-src's own Git tree, and is instead regenerated
+  fresh from the patched `.l` source by `buildconf` on every
+  `prepare-php` run, so patching the `.l` file alone is sufficient.
+  This is the next, not-yet-observed-on-hardware target — per
+  reviews/176's own instruction, Stage 177 is a build-only
+  implementation stage with no hardware flash. The pre-Core heap
+  picture remains fully reconciled (`zend_startup()` 151,552 bytes;
+  PHP-core plus Zend ini-entry registration 147,456 bytes; internal
+  extension registration culminating in `standard` 86,016 bytes, now
+  curated). Source execution and a validated device interaction model
+  remain unverified.
+- 49 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1542,8 +1559,9 @@
   `patches/045-small-object-store-diag.patch`,
   `patches/046-small-symbol-table-diag.patch`,
   `patches/047-autoglobal-boundary-markers.patch`,
-  `patches/048-lazy-gpcf-auto-globals-diag.patch` (all
-  thirty temporary runtime diagnostic instrumentation, intended for
+  `patches/048-lazy-gpcf-auto-globals-diag.patch`,
+  `patches/049-small-ast-arena-diag.patch` (all
+  thirty-one temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
