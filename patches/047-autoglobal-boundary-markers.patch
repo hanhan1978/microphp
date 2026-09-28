@@ -1,0 +1,182 @@
+Subject: Add reversible allocation-free auto-global boundary markers
+
+reviews/162 accepted Stage 161 (the small initial EG(symbol_table)
+capacity, patches/046) for hardware validation. reviews/164 reported
+the real hardware transcript (reviews/163): the established startup
+path reproduced through all compiler markers, MP:IE:VMSTACK,
+MP:IE:OBJSTORE, init_executor(), and "zend_activate: success exit".
+Request startup again reached "request RINIT: before
+php_hash_environment". The previous Stage 157 run had then printed
+"malloc 2048 failed to allocate memory" and panicked; Stage 161
+printed neither that failure nor a panic, and also printed none of
+MP:HE:AUTOGLOBALS, "request RINIT: after php_hash_environment", or
+MICROPHP_RUNTIME_OK. The serial transcript remained unchanged for the
+rest of the 190-second capture, with the USB CDC device still
+enumerated.
+
+This is evidence that reducing EG(symbol_table) from 64 to 8 changed
+the former exact 2,048-byte failure path -- it is not evidence that
+zend_activate_auto_globals() returned. The board stopped silently
+somewhere inside php_hash_environment(), and the existing single
+post-autoglobals marker (patches/046) cannot identify which of its
+three broad operations (clearing PG(http_globals), php_build_argv(),
+or zend_activate_auto_globals() and its eager callbacks) the silent
+stop occurred inside.
+
+reviews/164 directed adding one new off-by-default, allocation-free
+marker-only flag, MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES, explicitly
+combining no memory reduction with this diagnosis: keep all 21 Stage
+161 flags (including MICROPHP_DIAG_SMALL_SYMBOL_TABLE) unchanged, add
+no new omission or capacity change.
+
+Added, all under the new flag, reusing microphp_compact_marker() with
+flag-local extern declarations at each translation unit that needs
+one:
+
+- main/php_variables.c's php_hash_environment(): one marker,
+  "MP:HE:ARGV", immediately after php_build_argv(NULL, NULL) returns;
+  one marker, "MP:HE:AG:B", immediately before
+  zend_activate_auto_globals(). Both statements before and after these
+  insertions are unchanged; patches/046's own MICROPHP_DIAG_SMALL_SYMBOL_TABLE
+  block immediately after zend_activate_auto_globals() is untouched.
+- Zend/zend_compile.c's zend_activate_auto_globals(): around every
+  armed, non-JIT callback invocation (auto_global->armed &&
+  !auto_global->jit), three markers in order: "MP:AG:B", the
+  callback's own existing interned name via
+  microphp_compact_marker(ZSTR_VAL(auto_global->name)) (no formatting,
+  copying, or concatenation -- reusing the zend_string already owned
+  by the auto_global entry), then the unchanged
+  auto_global->auto_global_callback(auto_global->name) call, then
+  "MP:AG:A" after it returns. Neither foreach loop's iteration, the
+  armed/jit computation, nor the callback invocation itself is
+  reordered or altered.
+- main/php_variables.c's php_auto_globals_create_get(): four fixed
+  markers -- "MP:AG:G:B" on entry; "MP:AG:G:ARR" immediately after the
+  existing treat_data(PARSE_GET, ...)/array_init() branch completes;
+  "MP:AG:G:UP:B" immediately before the existing
+  zend_hash_update(&EG(symbol_table), ...) call; "MP:AG:G:UP:A"
+  immediately after it returns. The function's existing branch
+  condition, both branches' bodies, the update call, and the trailing
+  Z_ADDREF()/return are all unchanged.
+
+No auto-global order, armed/JIT decision, callback, array, the Stage
+161 symbol-table capacity, HashTable behavior, allocator behavior, the
+stack boundary, or any other memory size is modified. This is
+telemetry-only instrumentation, per reviews/164's explicit
+instruction to add allocation-free boundary markers and nothing else
+in this stage.
+
+Verified directly from the diff: every hunk in all three touched
+functions is a pure #ifdef-guarded insertion between unchanged
+statements (or, for the callback invocation, unchanged statements
+wrapped with guarded markers before and after); no existing statement
+is deleted, reordered, or modified; no existing condition is changed.
+With MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES undefined, both files are
+byte-for-byte identical to their pre-patches/047 state.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/164's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/main/php_variables.c
++++ b/main/php_variables.c
+@@ -791,6 +791,29 @@
+ 	 * useless.
+ 	 */
+ 	php_build_argv(NULL, NULL);
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/164). reviews/164 reported the real hardware transcript
++	 * for Stage 161: the established startup path reproduced through
++	 * MP:IE:VMSTACK, MP:IE:OBJSTORE, and "zend_activate: success
++	 * exit", and request startup again reached "request RINIT: before
++	 * php_hash_environment" -- but neither the earlier
++	 * "malloc 2048 failed" panic nor the new MP:HE:AUTOGLOBALS marker
++	 * (patches/046) appeared; the board stopped silently somewhere
++	 * inside php_hash_environment(), and the serial transcript stayed
++	 * unchanged for the rest of the 190-second capture with the USB
++	 * CDC device still enumerated. This is evidence the Stage 161
++	 * symbol-table reduction changed the former exact failure path,
++	 * but not evidence zend_activate_auto_globals() returned. This
++	 * diagnostic adds allocation-free boundary markers only, with no
++	 * memory reduction, to localize exactly where execution stops.
++	 * See reviews/164-codex-review-stage-161-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:HE:ARGV");
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++	microphp_compact_marker("MP:HE:AG:B");
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
+ 	zend_activate_auto_globals();
+ #ifdef MICROPHP_DIAG_SMALL_SYMBOL_TABLE
+ 	/* MicroPHP: temporary, off-by-default diagnostic (reviews/160).
+@@ -814,14 +837,34 @@
+ 
+ static bool php_auto_globals_create_get(zend_string *name)
+ {
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/164). See php_hash_environment()'s comment above and
++	 * reviews/164-codex-review-stage-161-hardware.md for the full
++	 * rationale: fixed compact markers at each boundary here
++	 * distinguish array creation/treatment from the first
++	 * EG(symbol_table) update, without allocating, formatting,
++	 * copying, or concatenating any marker text. */
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:AG:G:B");
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
+ 	if (PG(variables_order) && (strchr(PG(variables_order),'G') || strchr(PG(variables_order),'g'))) {
+ 		sapi_module.treat_data(PARSE_GET, NULL, NULL);
+ 	} else {
+ 		zval_ptr_dtor_nogc(&PG(http_globals)[TRACK_VARS_GET]);
+ 		array_init(&PG(http_globals)[TRACK_VARS_GET]);
+ 	}
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++	microphp_compact_marker("MP:AG:G:ARR");
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
+ 
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++	microphp_compact_marker("MP:AG:G:UP:B");
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
+ 	zend_hash_update(&EG(symbol_table), name, &PG(http_globals)[TRACK_VARS_GET]);
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++	microphp_compact_marker("MP:AG:G:UP:A");
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
+ 	Z_ADDREF(PG(http_globals)[TRACK_VARS_GET]);
+ 
+ 	return false; /* don't rearm */
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -2052,6 +2052,17 @@
+ ZEND_API void zend_activate_auto_globals(void) /* {{{ */
+ {
+ 	zend_auto_global *auto_global;
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/164). See main/php_variables.c's php_hash_environment()
++	 * comment and reviews/164-codex-review-stage-161-hardware.md for
++	 * the full rationale: bracketing every armed, non-JIT auto-global
++	 * callback with fixed markers plus the callback's own existing
++	 * interned name (via microphp_compact_marker(ZSTR_VAL(auto_global->name)),
++	 * no formatting or copying) lets hardware identify exactly which
++	 * callback a silent stop occurred inside, without allocating. */
++extern void microphp_compact_marker(const char *marker);
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
+ 
+ 	ZEND_HASH_MAP_FOREACH_PTR(CG(auto_globals), auto_global) {
+ 		auto_global->armed = auto_global->jit || auto_global->auto_global_callback;
+@@ -2059,7 +2070,14 @@
+ 
+ 	ZEND_HASH_MAP_FOREACH_PTR(CG(auto_globals), auto_global) {
+ 		if (auto_global->armed && !auto_global->jit) {
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++			microphp_compact_marker("MP:AG:B");
++			microphp_compact_marker(ZSTR_VAL(auto_global->name));
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
+ 			auto_global->armed = auto_global->auto_global_callback(auto_global->name);
++#ifdef MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
++			microphp_compact_marker("MP:AG:A");
++#endif /* MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES */
+ 		}
+ 	} ZEND_HASH_FOREACH_END();
+ }

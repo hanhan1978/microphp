@@ -1429,16 +1429,32 @@
   marker, `MP:HE:AUTOGLOBALS`, emitted right after
   `zend_activate_auto_globals()` returns in `php_hash_environment()`
   (`main/php_variables.c`) so hardware can confirm the reduced table
-  survived that first auto-global registration. This is the next,
-  not-yet-observed-on-hardware target — per reviews/160's own
-  instruction, Stage 161 is a build-only implementation stage with no
+  survived that first auto-global registration. Stage 161's hardware
+  run (reviews/162/164) reproduced the established path through
+  `MP:IE:VMSTACK`, `MP:IE:OBJSTORE`, and `zend_activate: success
+  exit`, and request startup again reached `request RINIT: before
+  php_hash_environment` — but this time printed neither the former
+  `malloc 2048 failed` panic nor the new `MP:HE:AUTOGLOBALS` marker;
+  the board stopped silently inside `php_hash_environment()` for the
+  rest of the 190-second capture, with the USB CDC device still
+  enumerated. This proved the symbol-table reduction changed the
+  former exact failure path without proving
+  `zend_activate_auto_globals()` returned. Stage 165 adds
+  `MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES`, a marker-only diagnostic (no
+  memory reduction) bracketing `php_build_argv()`, every armed
+  non-JIT auto-global callback (with the callback's own interned name
+  as a marker), and `php_auto_globals_create_get()`'s array-creation
+  and `EG(symbol_table)` update steps, so a future silent stop can be
+  localized to one exact operation. This is the next,
+  not-yet-observed-on-hardware target — per reviews/164's own
+  instruction, Stage 165 is a build-only implementation stage with no
   hardware flash. The pre-Core heap picture remains fully reconciled
   (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
   registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source
   execution and a validated device interaction model remain
   unverified.
-- 46 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 47 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1483,8 +1499,9 @@
   `patches/043-skip-standard-url-scanner-submodule-diag.patch`,
   `patches/044-small-vm-stack-diag.patch`,
   `patches/045-small-object-store-diag.patch`,
-  `patches/046-small-symbol-table-diag.patch` (all
-  twenty-eight temporary runtime diagnostic instrumentation, intended for
+  `patches/046-small-symbol-table-diag.patch`,
+  `patches/047-autoglobal-boundary-markers.patch` (all
+  twenty-nine temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
