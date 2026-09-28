@@ -1,0 +1,133 @@
+Subject: Add a reversible lazy $_GET/$_POST/$_COOKIE/$_FILES auto-global diagnostic
+
+reviews/166 accepted Stage 165 (the allocation-free auto-global
+boundary markers, patches/047) for hardware validation. reviews/168
+reported the real hardware transcript (reviews/167): the established
+path completed through zend_activate: success exit, and the new
+markers localized request initialization exactly. MP:AG:G:UP:A proved
+the initial-capacity-8 EG(symbol_table) (patches/046) completed its
+first real allocation and $_GET's insertion; $_POST's callback also
+returned. The failure occurred inside $_COOKIE, before its callback
+returned: "malloc 48 failed to allocate memory", followed by a panic.
+
+Source localization in the review traced this to
+php_auto_globals_create_cookie(), which calls
+sapi_module.treat_data(PARSE_COOKIE, NULL, NULL); the default handler's
+PARSE_COOKIE case immediately calls array_init(&array), which expands
+to zend_new_array(0), and _zend_new_array_0() performs
+HashTable *ht = emalloc(sizeof(HashTable)). The observed 48-byte
+allocation is this empty $_COOKIE HashTable object itself. There is no
+cookie data on this embed target; the allocation only happens because
+$_GET, $_POST, $_COOKIE, and $_FILES are registered in
+php_startup_auto_globals() with hard-coded jit = 0, making them eager,
+even though Zend already supports callback-backed JIT auto globals --
+$_SERVER, $_ENV, and $_REQUEST already use PG(auto_globals_jit) for
+exactly this purpose.
+
+reviews/168 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS, that changes only the jit
+argument of the $_GET, $_POST, $_COOKIE, and $_FILES
+zend_register_auto_global() calls from 0 to 1, preserving all four
+original calls byte-for-byte in the #else path, and touching neither
+their names, callbacks, callback bodies, registration order, the
+$_SERVER/$_ENV/$_REQUEST registrations, PG(auto_globals_jit),
+symbol-table capacity, HashTable code, allocator behavior, nor the
+stack boundary. This defers creation rather than removing these
+superglobals: Zend's existing auto-global lookup
+(zend_is_auto_global()/zend_is_auto_global_str()) still invokes the
+same callback on first PHP-visible access, so a script that uses one
+still receives the normal array.
+
+Added in main/php_variables.c's php_startup_auto_globals(): each of
+the four zend_register_auto_global() calls for _GET, _POST, _COOKIE,
+and _FILES is independently wrapped in
+#ifdef MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS / #else / #endif. Under
+the diagnostic, each call's jit argument becomes 1; under #else, each
+call is byte-for-byte the original (jit 0). The three calls between
+them (_SERVER, _ENV, _REQUEST) are completely untouched, preserving
+their exact position and PG(auto_globals_jit)-driven expressions. The
+full rationale comment is written once on the first (_GET) block; the
+remaining three reference it rather than repeating it.
+
+All Stage 165 boundary markers (patches/047) remain active and
+unmodified: MP:HE:AUTOGLOBALS and "request RINIT: after
+php_hash_environment" are this stage's hardware discriminator. No new
+marker was added, per reviews/168's explicit instruction.
+
+Verified directly from the diff: each of the four touched call sites
+is a pure #ifdef/#else/#endif wrap around one pre-existing statement,
+with that statement preserved verbatim in #else; nothing is deleted,
+reordered, or altered outside those four wraps, and the three
+untouched registrations in between are byte-for-byte unchanged. With
+MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS undefined, this file is
+byte-for-byte identical to its pre-patches/048 state.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/168's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/main/php_variables.c
++++ b/main/php_variables.c
+@@ -1031,11 +1031,62 @@
+ 
+ void php_startup_auto_globals(void)
+ {
++#ifdef MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/168).
++	 * reviews/168 reported the real hardware transcript for Stage 165:
++	 * the boundary markers localized request initialization exactly.
++	 * MP:AG:G:UP:A proved the reduced-capacity EG(symbol_table)
++	 * (patches/046) completed its first real allocation and $_GET's
++	 * insertion; $_POST's callback also returned. The failure occurred
++	 * inside $_COOKIE, before its callback returned: "malloc 48
++	 * failed". Source localization traced this to
++	 * php_auto_globals_create_cookie() calling
++	 * sapi_module.treat_data(PARSE_COOKIE, NULL, NULL); the default
++	 * handler's PARSE_COOKIE case immediately calls array_init(&array),
++	 * which expands to zend_new_array(0), and _zend_new_array_0()
++	 * performs HashTable *ht = emalloc(sizeof(HashTable)) -- the
++	 * observed 48-byte allocation is this empty $_COOKIE HashTable
++	 * object itself. There is no cookie data on this embed target; the
++	 * allocation only happens because $_GET, $_POST, $_COOKIE, and
++	 * $_FILES are registered with hard-coded jit = 0 below, making them
++	 * eager even though Zend already supports callback-backed JIT auto
++	 * globals (as $_SERVER/$_ENV/$_REQUEST already use via
++	 * PG(auto_globals_jit)). This diagnostic changes only the jit
++	 * argument of these four registrations from 0 to 1, deferring
++	 * their creation to first PHP-visible access via Zend's existing
++	 * auto-global lookup (zend_is_auto_global()/zend_is_auto_global_str())
++	 * rather than removing them: a script that uses one still receives
++	 * the normal array. See
++	 * reviews/168-codex-review-stage-165-hardware.md. */
++	zend_register_auto_global(zend_string_init_interned("_GET", sizeof("_GET")-1, 1), 1, php_auto_globals_create_get);
++#else
+ 	zend_register_auto_global(zend_string_init_interned("_GET", sizeof("_GET")-1, 1), 0, php_auto_globals_create_get);
++#endif /* MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS */
++#ifdef MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/168). Same
++	 * jit-only change as the $_GET registration above; see its comment
++	 * for the full rationale. */
++	zend_register_auto_global(zend_string_init_interned("_POST", sizeof("_POST")-1, 1), 1, php_auto_globals_create_post);
++#else
+ 	zend_register_auto_global(zend_string_init_interned("_POST", sizeof("_POST")-1, 1), 0, php_auto_globals_create_post);
++#endif /* MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS */
++#ifdef MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/168). Same
++	 * jit-only change as the $_GET registration above; see its comment
++	 * for the full rationale. */
++	zend_register_auto_global(zend_string_init_interned("_COOKIE", sizeof("_COOKIE")-1, 1), 1, php_auto_globals_create_cookie);
++#else
+ 	zend_register_auto_global(zend_string_init_interned("_COOKIE", sizeof("_COOKIE")-1, 1), 0, php_auto_globals_create_cookie);
++#endif /* MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS */
+ 	zend_register_auto_global(ZSTR_KNOWN(ZEND_STR_AUTOGLOBAL_SERVER), PG(auto_globals_jit) && (SG(request_info).argc || !PG(register_argc_argv)), php_auto_globals_create_server);
+ 	zend_register_auto_global(ZSTR_KNOWN(ZEND_STR_AUTOGLOBAL_ENV), PG(auto_globals_jit), php_auto_globals_create_env);
+ 	zend_register_auto_global(ZSTR_KNOWN(ZEND_STR_AUTOGLOBAL_REQUEST), PG(auto_globals_jit), php_auto_globals_create_request);
++#ifdef MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/168). Same
++	 * jit-only change as the $_GET registration above; see its comment
++	 * for the full rationale. */
++	zend_register_auto_global(zend_string_init_interned("_FILES", sizeof("_FILES")-1, 1), 1, php_auto_globals_create_files);
++#else
+ 	zend_register_auto_global(zend_string_init_interned("_FILES", sizeof("_FILES")-1, 1), 0, php_auto_globals_create_files);
++#endif /* MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS */
+ }
