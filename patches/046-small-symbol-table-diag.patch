@@ -1,0 +1,148 @@
+Subject: Add a reversible small initial EG(symbol_table) capacity diagnostic
+
+reviews/158 accepted Stage 157 (the small initial Zend object-store
+capacity, patches/045) for hardware validation. reviews/160 reported
+the real hardware transcript (reviews/159): the established compiler
+sequence completed through MP:ZA:IC:A, and both executor
+discriminators appeared in order (MP:IE:VMSTACK, MP:IE:OBJSTORE). The
+transcript continued through "zend_activate: after init_executor" and
+"zend_activate: success exit" -- proving the 256-byte initial
+object-store array succeeded and the whole of init_executor() and
+zend_activate() completed on real hardware. Request startup then
+advanced through SAPI activation, timeout setup, response header
+initialization, and output-buffer initialization. The last boundary
+was "request RINIT: before php_hash_environment" followed by
+"malloc 2048 failed to allocate memory", with no matching "after"
+report.
+
+Source localization in the review traced this to
+zend_activate_auto_globals(), called from php_hash_environment()
+(main/php_variables.c): $_GET, $_POST, and $_COOKIE are registered as
+eager auto globals, and the first callback creates its array and
+calls zend_hash_update(&EG(symbol_table), ...) against
+EG(symbol_table), which init_executor() (Zend/zend_execute_API.c)
+initializes lazily with
+zend_hash_init(&EG(symbol_table), 64, NULL, ZVAL_PTR_DTOR, 0). The
+first update triggers zend_hash_real_init_mixed_ex(). On this 32-bit
+target: sizeof(zval) is 16, sizeof(zend_ulong) and
+sizeof(zend_string *) are each 4, so sizeof(Bucket) is 24 and the hash
+index area uses two 4-byte entries per table slot:
+HT_SIZE_EX(64, HT_SIZE_TO_MASK(64)) = 64 * (24 + 8) = 2,048 bytes,
+exactly matching the hardware failure. Zend's normal HashTable resize
+path already doubles nTableSize when necessary, so reducing only this
+initial capacity preserves growth behavior.
+
+reviews/160 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_SMALL_SYMBOL_TABLE, that replaces only
+zend_hash_init(&EG(symbol_table), 64, NULL, ZVAL_PTR_DTOR, 0) with
+zend_hash_init(&EG(symbol_table), 8, NULL, ZVAL_PTR_DTOR, 0), with the
+original 64-capacity call preserved byte-for-byte in the #else path,
+touching no other HashTable allocation, lookup, insertion, resize,
+destruction, bucket layout, or initial size of any other table. It
+also directed emitting one allocation-free compact marker,
+"MP:HE:AUTOGLOBALS", immediately after zend_activate_auto_globals()
+returns in php_hash_environment(), guarded by the same new flag, with
+the diagnostics-off source path unchanged.
+
+Added:
+
+- Zend/zend_execute_API.c's init_executor(): the single
+  zend_hash_init(&EG(symbol_table), 64, NULL, ZVAL_PTR_DTOR, 0);
+  statement is wrapped in
+  #ifdef MICROPHP_DIAG_SMALL_SYMBOL_TABLE / #else / #endif. Under the
+  diagnostic, the call becomes
+  zend_hash_init(&EG(symbol_table), 8, NULL, ZVAL_PTR_DTOR, 0);; under
+  #else, the original call is byte-for-byte unchanged. No marker is
+  added at this call site (per reviews/160's instruction, the
+  confirming marker belongs after zend_activate_auto_globals(), not
+  here).
+- main/php_variables.c's php_hash_environment(): immediately after the
+  existing zend_activate_auto_globals(); call, one
+  #ifdef MICROPHP_DIAG_SMALL_SYMBOL_TABLE-guarded block adds a
+  self-sufficient extern void microphp_compact_marker(const char
+  *marker); declaration (this is the first diagnostic patch to touch
+  this translation unit) and one
+  microphp_compact_marker("MP:HE:AUTOGLOBALS") call, reusing the
+  existing facility already declared independently in
+  Zend/zend_execute_API.c and Zend/zend_compile.c. When the flag is
+  undefined, this block compiles to nothing.
+
+Verified directly from the diff: the symbol-table change is a pure
+#ifdef/#else/#endif wrap around one pre-existing statement with that
+statement preserved verbatim in #else; the autoglobals marker is a
+pure insertion between two unchanged statements
+(zend_activate_auto_globals(); and return SUCCESS;), adding no new
+declaration visible outside its own guarded block. With
+MICROPHP_DIAG_SMALL_SYMBOL_TABLE undefined, both files are
+byte-for-byte identical to their pre-patches/046 state. No HashTable
+allocation, lookup, insertion, resize, destruction, or bucket layout
+is modified; no other table's initial size is touched; the Stage 101
+compiler arena, the Stage 153/157 VM-stack and object-store
+diagnostics, allocator behavior, and the stack boundary are all
+unchanged.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/160's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/Zend/zend_execute_API.c
++++ b/Zend/zend_execute_API.c
+@@ -184,7 +184,33 @@
+ 	zend_vm_stack_init();
+ #endif /* MICROPHP_DIAG_SMALL_VM_STACK */
+ 
++#ifdef MICROPHP_DIAG_SMALL_SYMBOL_TABLE
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/160).
++	 * reviews/160 reported the real hardware transcript for Stage 157:
++	 * MP:IE:VMSTACK and MP:IE:OBJSTORE both appeared, and the whole of
++	 * init_executor() and zend_activate() completed
++	 * ("zend_activate: success exit"). Request startup then advanced
++	 * through SAPI activation, timeout setup, response header
++	 * initialization, and output-buffer initialization, reaching
++	 * "request RINIT: before php_hash_environment" before
++	 * "malloc 2048 failed to allocate memory", with no matching "after"
++	 * report. Source localization traced this to
++	 * zend_activate_auto_globals()'s first eager auto-global callback
++	 * (registering $_GET, $_POST, or $_COOKIE), which calls
++	 * zend_hash_update(&EG(symbol_table), ...) against the lazily
++	 * initialized EG(symbol_table) below, triggering
++	 * zend_hash_real_init_mixed_ex(). On this 32-bit target, sizeof(zval)
++	 * is 16, sizeof(zend_ulong) and sizeof(zend_string *) are each 4, so
++	 * sizeof(Bucket) is 24 and the hash index area uses two 4-byte
++	 * entries per table slot: HT_SIZE_EX(64, HT_SIZE_TO_MASK(64)) =
++	 * 64 * (24 + 8) = 2,048 bytes, exactly matching the failure. Zend's
++	 * normal HashTable resize path already doubles nTableSize when
++	 * necessary, so reducing only this initial capacity preserves
++	 * growth behavior. See reviews/160-codex-review-stage-157-hardware.md. */
++	zend_hash_init(&EG(symbol_table), 8, NULL, ZVAL_PTR_DTOR, 0);
++#else
+ 	zend_hash_init(&EG(symbol_table), 64, NULL, ZVAL_PTR_DTOR, 0);
++#endif /* MICROPHP_DIAG_SMALL_SYMBOL_TABLE */
+ 
+ 	zend_llist_apply(&zend_extensions, (llist_apply_func_t) zend_extension_activator);
+ 
+--- a/main/php_variables.c
++++ b/main/php_variables.c
+@@ -792,6 +792,22 @@
+ 	 */
+ 	php_build_argv(NULL, NULL);
+ 	zend_activate_auto_globals();
++#ifdef MICROPHP_DIAG_SMALL_SYMBOL_TABLE
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/160).
++	 * Reuses the existing microphp_compact_marker() facility (see
++	 * Zend/zend_execute_API.c and Zend/zend_compile.c for its other
++	 * uses); this is the first diagnostic patch to touch this
++	 * translation unit, so a self-sufficient extern declaration is
++	 * added here. One allocation-free marker immediately after
++	 * zend_activate_auto_globals() returns lets hardware confirm the
++	 * reduced EG(symbol_table) initial capacity (Zend/zend_execute_API.c,
++	 * this same flag) survived the first eager auto-global's
++	 * zend_hash_update() call, distinguishing that from any later
++	 * php_hash_environment() or request-startup allocation. See
++	 * reviews/160-codex-review-stage-157-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:HE:AUTOGLOBALS");
++#endif /* MICROPHP_DIAG_SMALL_SYMBOL_TABLE */
+ 	return SUCCESS;
+ }
+ /* }}} */

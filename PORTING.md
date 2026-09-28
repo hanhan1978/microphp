@@ -1408,16 +1408,37 @@
   `MICROPHP_DIAG_SMALL_OBJECT_STORE`, reducing only the initial
   capacity to 64 (256 bytes) while preserving the object store's
   existing doubling-on-growth path (`zend_objects_store_put_cold()`),
-  followed by one compact marker, `MP:IE:OBJSTORE`. This is the next,
-  not-yet-observed-on-hardware target — per reviews/156's own
-  instruction, Stage 157 is a build-only implementation stage with no
+  followed by one compact marker, `MP:IE:OBJSTORE`. Stage 157's
+  hardware run (reviews/158/160) was another milestone: both executor
+  markers appeared in order, and the transcript continued through
+  `zend_activate: after init_executor` and `zend_activate: success
+  exit` — proving `init_executor()` and `zend_activate()` completed in
+  full. Request startup then advanced through SAPI activation, timeout
+  setup, response header initialization, and output-buffer
+  initialization, reaching `request RINIT: before
+  php_hash_environment` before `malloc 2048 failed`. Source
+  localization traced this to `zend_activate_auto_globals()`'s first
+  eager auto-global (`$_GET`/`$_POST`/`$_COOKIE`) calling
+  `zend_hash_update()` against the lazily-initialized
+  `EG(symbol_table)` (`zend_hash_init(&EG(symbol_table), 64, ...)` in
+  `init_executor()`); on this 32-bit target `HT_SIZE_EX(64,
+  HT_SIZE_TO_MASK(64)) = 64 × (24 + 8) = 2,048` bytes, exactly matching
+  the failure. Stage 161 adds `MICROPHP_DIAG_SMALL_SYMBOL_TABLE`,
+  reducing the initial symbol-table capacity to 8 while preserving
+  HashTable's existing resize-by-doubling path, plus one compact
+  marker, `MP:HE:AUTOGLOBALS`, emitted right after
+  `zend_activate_auto_globals()` returns in `php_hash_environment()`
+  (`main/php_variables.c`) so hardware can confirm the reduced table
+  survived that first auto-global registration. This is the next,
+  not-yet-observed-on-hardware target — per reviews/160's own
+  instruction, Stage 161 is a build-only implementation stage with no
   hardware flash. The pre-Core heap picture remains fully reconciled
   (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
   registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source
   execution and a validated device interaction model remain
   unverified.
-- 45 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 46 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1461,8 +1482,9 @@
   `patches/042-skip-standard-user-filters-submodule-diag.patch`,
   `patches/043-skip-standard-url-scanner-submodule-diag.patch`,
   `patches/044-small-vm-stack-diag.patch`,
-  `patches/045-small-object-store-diag.patch` (all
-  twenty-seven temporary runtime diagnostic instrumentation, intended for
+  `patches/045-small-object-store-diag.patch`,
+  `patches/046-small-symbol-table-diag.patch` (all
+  twenty-eight temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
