@@ -1398,15 +1398,26 @@
   valid power of two, preserving the normal paged-growth mechanism),
   followed by one compact marker, `MP:IE:VMSTACK`, so hardware can
   distinguish failure of the VM-stack page itself from a later
-  executor allocation. This is the next, not-yet-observed-on-hardware
-  target — per reviews/152's own instruction, Stage 153 is a
-  build-only implementation stage with no hardware flash. The pre-Core
-  heap picture remains fully reconciled (`zend_startup()` 151,552
-  bytes; PHP-core plus Zend ini-entry registration 147,456 bytes;
-  internal extension registration culminating in `standard` 86,016
-  bytes, now curated). Source execution and a validated device
-  interaction model remain unverified.
-- 44 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  executor allocation. Stage 153's hardware run (reviews/154/156)
+  confirmed the 4 KiB VM-stack page succeeds — `MP:IE:VMSTACK`
+  appeared immediately after `zend_vm_stack_init_ex(4 * 1024)` — but
+  the next event was `malloc 4096 failed`. Source inspection
+  identified `zend_objects_store_init(&EG(objects_store), 1024)` as
+  the exact match (`zend_object*` is 4 bytes on this 32-bit target,
+  `1024 * 4 = 4,096` bytes). Stage 157 adds
+  `MICROPHP_DIAG_SMALL_OBJECT_STORE`, reducing only the initial
+  capacity to 64 (256 bytes) while preserving the object store's
+  existing doubling-on-growth path (`zend_objects_store_put_cold()`),
+  followed by one compact marker, `MP:IE:OBJSTORE`. This is the next,
+  not-yet-observed-on-hardware target — per reviews/156's own
+  instruction, Stage 157 is a build-only implementation stage with no
+  hardware flash. The pre-Core heap picture remains fully reconciled
+  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
+  registration 147,456 bytes; internal extension registration
+  culminating in `standard` 86,016 bytes, now curated). Source
+  execution and a validated device interaction model remain
+  unverified.
+- 45 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1449,8 +1460,9 @@
   `patches/041-skip-embed-dl-function.patch`,
   `patches/042-skip-standard-user-filters-submodule-diag.patch`,
   `patches/043-skip-standard-url-scanner-submodule-diag.patch`,
-  `patches/044-small-vm-stack-diag.patch` (all
-  twenty-six temporary runtime diagnostic instrumentation, intended for
+  `patches/044-small-vm-stack-diag.patch`,
+  `patches/045-small-object-store-diag.patch` (all
+  twenty-seven temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to

@@ -1,0 +1,135 @@
+Subject: Add a reversible small initial Zend object-store capacity diagnostic
+
+reviews/154 accepted Stage 153 (the small initial VM-stack page,
+patches/044) for hardware validation. reviews/156 reported the real
+hardware transcript (reviews/155): compiler initialization again
+completed through MP:ZA:IC:A, and the new MP:IE:VMSTACK marker then
+appeared immediately after zend_vm_stack_init_ex(4 * 1024), proving
+the 4 KiB initial VM-stack page was allocated successfully. The next
+observed event was "malloc 4096 failed to allocate memory".
+
+Source inspection in the review found the only immediate exact
+4,096-byte allocation after the marker is
+zend_objects_store_init(&EG(objects_store), 1024): on this 32-bit
+target, zend_object* is four bytes, and zend_objects_store_init()
+performs emalloc(init_size * sizeof(zend_object *)), so
+1024 * 4 = 4,096 bytes, exactly matching the hardware failure. The
+preceding hash and stack initializers (zend_hash_init(),
+zend_stack_init()) are lazy or allocation-free at this point. This
+identifies the initial object-store bucket array as the next executor
+blocker.
+
+The object store already supports growth: when top == size,
+zend_objects_store_put_cold() doubles the current size and
+reallocates the bucket array, so reducing only the initial capacity
+preserves normal behavior and allows larger object counts when memory
+is available. reviews/156 chose an initial capacity of 64 (256 bytes
+on RP2350): ample for the minimal validation script, still reserving
+handle zero as required, while retaining the existing doubling path.
+
+reviews/156 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_SMALL_OBJECT_STORE, that replaces only
+zend_objects_store_init(&EG(objects_store), 1024) with
+zend_objects_store_init(&EG(objects_store), 64), immediately followed
+by one allocation-free compact marker, "MP:IE:OBJSTORE", reusing the
+existing microphp_compact_marker() declaration the small-VM-stack
+patch (patches/044) already introduced in this same file -- with that
+declaration's guard widened so either diagnostic can also compile
+independently without a duplicate declaration. The original 1024
+capacity call is preserved unchanged in the #else branch.
+zend_objects_store_init() itself, zend_objects_store_put_cold(), its
+doubling policy, object handles, VM-stack size, the compiler arena,
+allocator behavior, and the stack boundary are all untouched.
+
+Added in Zend/zend_execute_API.c:
+
+- The `extern void microphp_compact_marker(const char *marker);`
+  declaration patches/044 added (previously guarded solely by
+  MICROPHP_DIAG_SMALL_VM_STACK, inline inside that diagnostic's own
+  block) is hoisted just above patches/044's existing
+  `#ifdef MICROPHP_DIAG_SMALL_VM_STACK` block, now guarded by
+  `defined(MICROPHP_DIAG_SMALL_VM_STACK) ||
+  defined(MICROPHP_DIAG_SMALL_OBJECT_STORE)` so it is available to
+  either diagnostic independently. patches/044's own
+  `#ifdef MICROPHP_DIAG_SMALL_VM_STACK` block otherwise keeps its
+  exact behavior unchanged -- it still swaps zend_vm_stack_init() for
+  zend_vm_stack_init_ex(4 * 1024) plus MP:IE:VMSTACK only when
+  MICROPHP_DIAG_SMALL_VM_STACK itself is defined, unaffected by
+  MICROPHP_DIAG_SMALL_OBJECT_STORE alone.
+- init_executor()'s zend_objects_store_init(&EG(objects_store), 1024);
+  statement is wrapped in
+  #ifdef MICROPHP_DIAG_SMALL_OBJECT_STORE / #else / #endif: under the
+  diagnostic, the call becomes zend_objects_store_init(&EG(objects_store),
+  64); followed by one microphp_compact_marker("MP:IE:OBJSTORE") call;
+  under #else, the original call is byte-for-byte unchanged. No other
+  statement in init_executor() is touched.
+
+Verified directly from the diff: the declaration hoist is a pure
+move with a strictly widened guard (never narrower), so
+MICROPHP_DIAG_SMALL_VM_STACK's own behavior is unaffected when
+MICROPHP_DIAG_SMALL_OBJECT_STORE is also defined; the
+objects_store_init wrap is a pure #ifdef/#else/#endif around one
+pre-existing statement with that statement preserved verbatim in
+#else. With both MICROPHP_DIAG_SMALL_VM_STACK and
+MICROPHP_DIAG_SMALL_OBJECT_STORE undefined, this file is
+byte-for-byte identical to its pre-patches/045 state (patches/044's
+declaration line only moves location, never its guarded visibility
+when only that flag is set).
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/156's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/Zend/zend_execute_API.c
++++ b/Zend/zend_execute_API.c
+@@ -149,6 +149,9 @@
+ 	EG(error_handling) = EH_NORMAL;
+ 	EG(flags) = EG_FLAGS_INITIAL;
+ 
++#if defined(MICROPHP_DIAG_SMALL_VM_STACK) || defined(MICROPHP_DIAG_SMALL_OBJECT_STORE)
++extern void microphp_compact_marker(const char *marker);
++#endif /* MICROPHP_DIAG_SMALL_VM_STACK || MICROPHP_DIAG_SMALL_OBJECT_STORE */
+ #ifdef MICROPHP_DIAG_SMALL_VM_STACK
+ 	/* MicroPHP: temporary, off-by-default diagnostic (reviews/152).
+ 	 * reviews/152 reported the real hardware transcript for Stage 149:
+@@ -175,7 +178,6 @@
+ 	 * size, not the growth mechanism, call-frame sizing, or
+ 	 * ZEND_VM_STACK_PAGE_SLOTS itself. See
+ 	 * reviews/152-codex-review-stage-149-hardware.md. */
+-extern void microphp_compact_marker(const char *marker);
+ 	zend_vm_stack_init_ex(4 * 1024);
+ 	microphp_compact_marker("MP:IE:VMSTACK");
+ #else
+@@ -199,7 +201,32 @@
+ 	zend_stack_init(&EG(user_error_handlers), sizeof(zval));
+ 	zend_stack_init(&EG(user_exception_handlers), sizeof(zval));
+ 
++#ifdef MICROPHP_DIAG_SMALL_OBJECT_STORE
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/156).
++	 * reviews/156 reported the real hardware transcript for Stage 153:
++	 * MP:IE:VMSTACK appeared immediately after zend_vm_stack_init_ex(4
++	 * * 1024), proving the 4 KiB initial VM-stack page succeeded. The
++	 * next observed event was "malloc 4096 failed to allocate memory".
++	 * Source inspection found the only immediate exact 4,096-byte
++	 * allocation after the marker is
++	 * zend_objects_store_init(&EG(objects_store), 1024): on this 32-bit
++	 * target, zend_object* is 4 bytes, and zend_objects_store_init()
++	 * performs emalloc(init_size * sizeof(zend_object *)), so 1024 * 4
++	 * = 4,096 bytes, exactly matching the failure. The preceding hash
++	 * and stack initializers (zend_hash_init(), zend_stack_init()) are
++	 * lazy or allocation-free at this point. The object store already
++	 * supports growth: zend_objects_store_put_cold() doubles the
++	 * current size and reallocates the bucket array once top == size,
++	 * so reducing only the initial capacity preserves normal behavior.
++	 * An initial capacity of 64 uses 256 bytes on RP2350, still
++	 * reserves handle zero as required, and is ample for the minimal
++	 * validation script while retaining the existing doubling path.
++	 * See reviews/156-codex-review-stage-153-hardware.md. */
++	zend_objects_store_init(&EG(objects_store), 64);
++	microphp_compact_marker("MP:IE:OBJSTORE");
++#else
+ 	zend_objects_store_init(&EG(objects_store), 1024);
++#endif /* MICROPHP_DIAG_SMALL_OBJECT_STORE */
+ 	zend_lazy_objects_init(&EG(lazy_objects_store));
+ 
+ 	EG(full_tables_cleanup) = 0;

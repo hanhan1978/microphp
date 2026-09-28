@@ -43,3 +43,4 @@
 042-skip-standard-user-filters-submodule-diag.patch
 043-skip-standard-url-scanner-submodule-diag.patch
 044-small-vm-stack-diag.patch
+045-small-object-store-diag.patch
