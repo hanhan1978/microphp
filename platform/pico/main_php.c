@@ -3,6 +3,36 @@
 #include "pico/stdlib.h"
 #include "sapi/embed/php_embed.h"
 
+#ifdef MICROPHP_DIAG_MINIMAL_EVAL_SCRIPT
+/* MicroPHP: temporary, off-by-default diagnostic (reviews/172).
+ * reviews/172 reported the real hardware transcript for Stage 169:
+ * both PHP module initialization and the complete request-startup
+ * path now succeed on the Pico 2 W ("PHP initialized; executing
+ * embedded script."), but the first step of source evaluation then
+ * failed: "malloc 720 failed to allocate memory". Source localization
+ * found the linked MICROPHP_SCRIPT symbol is 0x2bd bytes (701 bytes
+ * including its terminating NUL), so strlen(MICROPHP_SCRIPT) is 700;
+ * zend_eval_string() calls zend_eval_stringl(), which (retval_ptr is
+ * NULL here) immediately executes
+ * code_str = zend_string_init(str, str_len, 0) before
+ * zend_compile_string() is even called. On this 32-bit target the
+ * zend_string header is 16 bytes, so header + 700 source bytes + NUL
+ * is 717 bytes, rounded by the allocator to the observed 720-byte
+ * request. The full validation script below is useful once basic
+ * execution works, but its own source copy currently prevents
+ * observing even the compiler entry. This diagnostic substitutes a
+ * short script that still proves parsing, bytecode execution,
+ * arithmetic, strict comparison, conditional selection, string
+ * output, and the success/failure distinction, as a smaller reversible
+ * staged validation step -- it does not touch zend_eval_string()
+ * itself, bailout handling, result handling, the shutdown path, or
+ * the success/failure messages, and it changes no Zend string
+ * allocation, compiler data structure, arena, VM stack, object store,
+ * symbol table, allocator, or stack boundary. See
+ * reviews/172-codex-review-stage-169-hardware.md. */
+static const char MICROPHP_SCRIPT[] =
+	"echo (2 + 2 === 4) ? \"MICROPHP_RUNTIME_OK\\n\" : \"MICROPHP_RUNTIME_FAILED\\n\";\n";
+#else
 /* MicroPHP Milestone 1: no filesystem yet (Milestone 3). The script to run
  * is compiled directly into firmware rather than read from /app/main.php.
  * See PLAN.md section 5 and reviews/016-pico-embed-integration.md.
@@ -39,6 +69,7 @@ static const char MICROPHP_SCRIPT[] =
 	"    }\n"
 	"}\n"
 	"echo $failed ? \"MICROPHP_RUNTIME_FAILED\\n\" : \"MICROPHP_RUNTIME_OK\\n\";\n";
+#endif /* MICROPHP_DIAG_MINIMAL_EVAL_SCRIPT */
 
 int main(void)
 {

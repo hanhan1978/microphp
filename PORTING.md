@@ -1465,9 +1465,30 @@
   argument of those four registrations from 0 to 1 — deferring their
   creation to first PHP-visible access via Zend's existing auto-global
   lookup rather than removing them, so a script that uses one still
-  receives the normal array. This is the next,
-  not-yet-observed-on-hardware target — per reviews/168's own
-  instruction, Stage 169 is a build-only implementation stage with no
+  receives the normal array. Stage 169's hardware run (reviews/170/172)
+  was a major milestone: the eager auto-global loop was skipped as
+  intended, and **both PHP module initialization and the complete
+  request-startup path now succeed on the Pico 2 W** — the transcript
+  reached `PHP initialized; executing embedded script.` for the first
+  time. The failure moved from PHP initialization to the first step of
+  source evaluation itself: `zend_eval_string()`'s internal
+  `zend_string_init()` copy of the 700-byte validation script (header
+  16 bytes + 700 source bytes + NUL, rounded to 720) failed to
+  allocate. Stage 173 adds `MICROPHP_DIAG_MINIMAL_EVAL_SCRIPT`, a
+  diagnostic living entirely in `platform/pico/main_php.c` (no new
+  php-src patch) that substitutes a short script
+  (`echo (2 + 2 === 4) ? "MICROPHP_RUNTIME_OK\n" :
+  "MICROPHP_RUNTIME_FAILED\n";`, no `<?php` tag) for the full
+  700-byte validation script (kept byte-for-byte in `#else`), as a
+  smaller reversible staged validation step; the linked
+  `MICROPHP_SCRIPT` symbol shrinks from 701 to 77 bytes. Since this
+  diagnostic lives outside `php-src`, `platform/pico/CMakeLists.txt`
+  now also forwards the same `MICROPHP_DIAG_CFLAGS` environment
+  variable `scripts/build.sh`'s `prepare-php` stage already uses,
+  via `target_compile_options`, so a single build invocation's flag
+  set stays consistent across both halves of the build. This is the
+  next, not-yet-observed-on-hardware target — per reviews/172's own
+  instruction, Stage 173 is a build-only implementation stage with no
   hardware flash. The pre-Core heap picture remains fully reconciled
   (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
   registration 147,456 bytes; internal extension registration

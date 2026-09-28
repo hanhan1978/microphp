@@ -54,6 +54,23 @@ target_include_directories(microphp PRIVATE
     "${MICROPHP_PHP_SRC_DIR}/Zend"
     "${MICROPHP_PHP_SRC_DIR}/TSRM"
 )
+
+# MicroPHP: forward the same MICROPHP_DIAG_CFLAGS environment variable
+# scripts/build.sh's "prepare-php" stage already uses to select
+# build/php-src's own -DMICROPHP_DIAG_* diagnostic macros (reviews/172).
+# Some diagnostics (starting with MICROPHP_DIAG_MINIMAL_EVAL_SCRIPT) live
+# entirely in this platform target's own sources (main_php.c), not in
+# php-src, so they need those same -D flags applied here too. Reusing one
+# variable keeps a single build invocation's flag set consistent across
+# both halves of the build rather than requiring two separate settings to
+# be kept in sync by hand. Parsed only if set; empty/unset reproduces the
+# normal build exactly, matching every existing MICROPHP_DIAG_* flag's
+# off-by-default contract. See
+# reviews/172-codex-review-stage-169-hardware.md.
+if(DEFINED ENV{MICROPHP_DIAG_CFLAGS})
+    separate_arguments(MICROPHP_DIAG_CFLAGS_LIST UNIX_COMMAND "$ENV{MICROPHP_DIAG_CFLAGS}")
+    target_compile_options(microphp PRIVATE ${MICROPHP_DIAG_CFLAGS_LIST})
+endif()
 # Match the two preprocessor definitions build/php-src's own compile of
 # sapi/embed/php_embed.c uses that actually change what its public headers
 # expose or expand to for this translation unit (not warning/optimization
