@@ -1504,15 +1504,31 @@
   not tracked by php-src's own Git tree, and is instead regenerated
   fresh from the patched `.l` source by `buildconf` on every
   `prepare-php` run, so patching the `.l` file alone is sufficient.
-  This is the next, not-yet-observed-on-hardware target — per
-  reviews/176's own instruction, Stage 177 is a build-only
-  implementation stage with no hardware flash. The pre-Core heap
-  picture remains fully reconciled (`zend_startup()` 151,552 bytes;
-  PHP-core plus Zend ini-entry registration 147,456 bytes; internal
-  extension registration culminating in `standard` 86,016 bytes, now
-  curated). Source execution and a validated device interaction model
-  remain unverified.
-- 49 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  Stage 177's hardware run (reviews/178/180) again reproduced PHP and
+  request initialization, but `malloc 1024 failed` with `MP:ZC:AST`
+  absent — the new 1 KiB AST arena's own creation failed, before
+  parsing. Heap evidence showed the break was `0x2007e000` (8,192
+  bytes to the stack limit) before `init_compiler()`, but the existing
+  4 KiB compiler-arena diagnostic's request, including allocator
+  metadata, does not fit in one 4 KiB lower-level growth unit — the
+  Pico heap instead grows by 8,192 bytes, consuming the final block
+  before the AST arena ever runs. Stage 181 adds
+  `MICROPHP_DIAG_TINY_COMPILER_ARENA`, given explicit precedence over
+  `MICROPHP_DIAG_SMALL_COMPILER_ARENA` via an `#if`/`#elif`/`#else`
+  chain so both flags stay active with precedence tested explicitly:
+  `CG(arena)` becomes `zend_arena_create(1024)`, leaving roughly 4 KiB
+  free for the AST arena and op-array work rather than shrinking the
+  AST arena itself further. The existing `MP:IC:ARENA` marker is
+  reused; no new marker was added. This is the next,
+  not-yet-observed-on-hardware target — per reviews/180's own
+  instruction, Stage 181 is a build-only implementation stage with no
+  hardware flash. The pre-Core heap picture remains fully reconciled
+  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
+  registration 147,456 bytes; internal extension registration
+  culminating in `standard` 86,016 bytes, now curated). Source
+  execution and a validated device interaction model remain
+  unverified.
+- 50 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1560,8 +1576,9 @@
   `patches/046-small-symbol-table-diag.patch`,
   `patches/047-autoglobal-boundary-markers.patch`,
   `patches/048-lazy-gpcf-auto-globals-diag.patch`,
-  `patches/049-small-ast-arena-diag.patch` (all
-  thirty-one temporary runtime diagnostic instrumentation, intended for
+  `patches/049-small-ast-arena-diag.patch`,
+  `patches/050-tiny-compiler-arena-diag.patch` (all
+  thirty-two temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to

@@ -48,3 +48,4 @@
 047-autoglobal-boundary-markers.patch
 048-lazy-gpcf-auto-globals-diag.patch
 049-small-ast-arena-diag.patch
+050-tiny-compiler-arena-diag.patch

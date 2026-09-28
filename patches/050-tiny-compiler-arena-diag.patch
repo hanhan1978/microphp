@@ -1,0 +1,112 @@
+Subject: Add a reversible tiny initial Zend compiler arena diagnostic
+
+reviews/178 accepted Stage 177 (the small initial AST arena,
+patches/049) for hardware validation. reviews/180 reported the real
+hardware transcript (reviews/179): PHP initialization and request
+initialization again succeeded. Script compilation then produced
+"malloc 1024 failed to allocate memory" and panicked; MP:ZC:AST did
+not appear, so the failure was the new zend_arena_create(1024) AST
+arena's own creation, before parsing.
+
+Heap evidence in the review showed the break was 0x2007e000 (8,192
+bytes to the configured stack limit) before init_compiler(), but the
+existing MICROPHP_DIAG_SMALL_COMPILER_ARENA diagnostic requests 4 KiB
+for CG(arena), which, including allocator metadata, does not fit in
+one 4 KiB lower-level growth unit -- the Pico heap instead grows by
+8,192 bytes (last_sbrk_incr=8192, brk=0x20080000,
+remaining_to_stack_limit=0), consuming the final block before the AST
+arena ever runs. The compiler arena already uses Zend's linked-block
+growth path, so reducing its initial quantum further, to 1 KiB (which
+should fit within one 4 KiB lower-level growth unit), was identified
+as the appropriate next isolated change -- leaving roughly 4 KiB free
+for the AST arena and op-array work, rather than shrinking the AST
+arena itself below 1 KiB, which would only work around the symptom.
+
+reviews/180 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_TINY_COMPILER_ARENA, given explicit precedence over the
+existing MICROPHP_DIAG_SMALL_COMPILER_ARENA via an #if/#elif/#else
+chain (rather than a separate independent #ifdef), so both flags can
+remain active in the same candidate with precedence tested explicitly:
+when MICROPHP_DIAG_TINY_COMPILER_ARENA is defined, CG(arena) becomes
+zend_arena_create(1024) regardless of MICROPHP_DIAG_SMALL_COMPILER_ARENA;
+otherwise the existing 4 KiB diagnostic path and original 64 KiB stock
+path are preserved exactly as before. The existing MP:IC:ARENA marker
+is reused; no new marker was added, per reviews/180's explicit
+instruction.
+
+Added in Zend/zend_compile.c's init_compiler(): the existing
+#ifdef MICROPHP_DIAG_SMALL_COMPILER_ARENA / #else / #endif around
+CG(arena)'s creation is restructured into
+#if defined(MICROPHP_DIAG_TINY_COMPILER_ARENA) / #elif
+defined(MICROPHP_DIAG_SMALL_COMPILER_ARENA) / #else / #endif. The new
+first branch sets CG(arena) = zend_arena_create(1024);. The second
+branch (CG(arena) = zend_arena_create(4 * 1024);) and the #else branch
+(CG(arena) = zend_arena_create(64 * 1024);) are byte-for-byte
+unchanged from before this patch, and are reached under exactly the
+same conditions as before whenever MICROPHP_DIAG_TINY_COMPILER_ARENA
+is undefined. No other statement in init_compiler() is touched;
+zend_arena_create() itself, arena allocation/growth/destruction, the
+1 KiB AST arena (patches/049), parser/compiler structures, the source
+script, the VM stack, allocator behavior, and the stack boundary are
+all unmodified.
+
+Verified directly from the diff: the only change to previously
+existing behavior is that the second branch's condition changed from
+an unconditional #ifdef to an #elif guarded by the same macro,
+preserved verbatim -- when MICROPHP_DIAG_TINY_COMPILER_ARENA is
+undefined, this produces byte-for-byte identical preprocessor output
+to the prior patches/034 state for every previously possible
+combination of MICROPHP_DIAG_SMALL_COMPILER_ARENA being defined or
+not. With all three of MICROPHP_DIAG_TINY_COMPILER_ARENA,
+MICROPHP_DIAG_SMALL_COMPILER_ARENA, and
+MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS undefined, this file is
+byte-for-byte identical to its pre-patches/050 state.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/180's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -470,11 +470,39 @@
+ #ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
+ extern void microphp_compact_marker(const char *marker);
+ #endif /* MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS */
+-#ifdef MICROPHP_DIAG_SMALL_COMPILER_ARENA
++#if defined(MICROPHP_DIAG_TINY_COMPILER_ARENA)
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/180).
++	 * reviews/180 reported the real hardware transcript for Stage 177:
++	 * PHP initialization, request initialization, and script selection
++	 * all succeeded again, but the new 1 KiB AST arena
++	 * (patches/049, Zend/zend_language_scanner.l) itself failed:
++	 * "malloc 1024 failed", with MP:ZC:AST absent -- the failure was
++	 * the arena's own creation, before parsing. Heap evidence showed
++	 * the break was 0x2007e000 (8,192 bytes to the stack limit) before
++	 * init_compiler(), but the existing 4 KiB compiler-arena diagnostic
++	 * (MICROPHP_DIAG_SMALL_COMPILER_ARENA) requests 4 KiB, which,
++	 * including allocator metadata, does not fit in one 4 KiB
++	 * lower-level growth unit -- the Pico heap instead grows by 8,192
++	 * bytes (last_sbrk_incr=8192, brk=0x20080000,
++	 * remaining_to_stack_limit=0), consuming the final block before
++	 * the AST arena ever runs. The compiler arena already uses Zend's
++	 * linked-block growth path, so reducing its initial quantum
++	 * further -- to 1 KiB, which should fit within one 4 KiB
++	 * lower-level growth unit -- is the appropriate next isolated
++	 * change, leaving roughly 4 KiB free for the AST arena and
++	 * op-array work rather than shrinking the AST arena itself below
++	 * 1 KiB, which would only work around the symptom. This flag takes
++	 * precedence over MICROPHP_DIAG_SMALL_COMPILER_ARENA so both can
++	 * remain active in the same candidate with precedence tested
++	 * explicitly; the 64 KiB stock path is unreachable whenever either
++	 * flag is set. See
++	 * reviews/180-codex-review-stage-177-hardware.md. */
++	CG(arena) = zend_arena_create(1024);
++#elif defined(MICROPHP_DIAG_SMALL_COMPILER_ARENA)
+ 	CG(arena) = zend_arena_create(4 * 1024);
+ #else
+ 	CG(arena) = zend_arena_create(64 * 1024);
+-#endif /* MICROPHP_DIAG_SMALL_COMPILER_ARENA */
++#endif /* MICROPHP_DIAG_TINY_COMPILER_ARENA / MICROPHP_DIAG_SMALL_COMPILER_ARENA */
+ #ifdef MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
+ 	microphp_compact_marker("MP:IC:ARENA");
+ #endif
