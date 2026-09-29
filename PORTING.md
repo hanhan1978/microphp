@@ -1590,15 +1590,33 @@
   markers (`MP:CC:TRUEOP:A`, `MP:CC:JMP:A`, `MP:CC:TARGET:A`, and
   `MP:CC:FALSE:B` immediately before the existing `MP:CC:FALSE:A`) to
   isolate exactly which of the four requests 32 KiB before any size
-  change is proposed. This is the next, not-yet-observed-on-hardware
-  target — per reviews/202's own instruction, Stage 203 is a
-  build-only implementation stage with no hardware flash. The pre-Core
-  heap picture remains fully reconciled (`zend_startup()` 151,552
-  bytes; PHP-core plus Zend ini-entry registration 147,456 bytes;
-  internal extension registration culminating in `standard` 86,016
-  bytes, now curated). Source execution and a validated device
-  interaction model remain unverified.
-- 55 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  change is proposed. Stage 203's hardware run (reviews/204/206, again
+  needing a repeat capture) narrowed it further: `MP:CC:TRUE:A`
+  appeared, but `MP:CC:TRUEOP:A` did not — the true-arm
+  `zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL)` call
+  itself did not return before `malloc 32768 failed`. Source
+  inspection found that function begins with `get_next_op()`, which
+  can grow the opcode array through `erealloc()` when the array has
+  filled its current allocation — but the trace did not yet prove that
+  growth is the failing allocation. Stage 207 adds
+  `MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS`: in `get_next_op()`, markers
+  bracketing the `erealloc()` call only when its growth branch is
+  taken (`MP:GNO:GROW:B`/`:A`); in `zend_emit_op_tmp()`, four markers
+  scoped to `opcode == ZEND_QM_ASSIGN` only (`MP:EOT:B` before
+  `get_next_op()`, `MP:EOT:GETOP:A` after it, `MP:EOT:OPERANDS:A`
+  after operand assignment, and `MP:EOT:A` before return) so the next
+  hardware capture can confirm or rule out the opcode-array growth
+  specifically, and otherwise localize the failure within this
+  function's remaining steps. This is the next,
+  not-yet-observed-on-hardware target — per reviews/206's own
+  instruction, Stage 207 is a build-only implementation stage with no
+  hardware flash. The pre-Core heap picture remains fully reconciled
+  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
+  registration 147,456 bytes; internal extension registration
+  culminating in `standard` 86,016 bytes, now curated). Source
+  execution and a validated device interaction model remain
+  unverified.
+- 56 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1652,8 +1670,9 @@
   `patches/052-compile-boundary-markers.patch`,
   `patches/053-stmt-compile-markers.patch`,
   `patches/054-expr-compile-markers.patch`,
-  `patches/055-conditional-step-markers.patch` (all
-  thirty-seven temporary runtime diagnostic instrumentation, intended for
+  `patches/055-conditional-step-markers.patch`,
+  `patches/056-oparray-growth-markers.patch` (all
+  thirty-eight temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to

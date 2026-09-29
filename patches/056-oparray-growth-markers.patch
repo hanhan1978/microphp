@@ -1,0 +1,196 @@
+Subject: Add reversible allocation-free true-arm opcode-emission boundary markers
+
+reviews/204 accepted Stage 203 (the conditional true/false-arm
+boundary markers, patches/055) for hardware validation. reviews/206
+reported the real hardware transcript (reviews/205, a repeat capture
+after an incomplete first attempt): MP:CEX:B, MP:CC:B, MP:CC:COND:A,
+MP:CC:JMPZ:A, and MP:CC:TRUE:A all appeared, then "malloc 32768 failed
+to allocate memory" and panic. MP:CC:TRUEOP:A (patches/055) did not
+appear. In the current source, MP:CC:TRUE:A follows
+zend_compile_expr(&true_node, true_ast), and MP:CC:TRUEOP:A follows
+zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL). Therefore
+this call did not return before the 32 KiB allocation failure; the
+later jump, target, and false-arm steps were not reached.
+
+Source inspection in the review found zend_emit_op_tmp() begins with
+get_next_op(), which can grow the opcode array through erealloc() when
+next_op_num >= CG(context).opcodes_size -- the growth condition tested
+by the existing `if (UNEXPECTED(next_op_num >= CG(context).opcodes_size))`
+in get_next_op(), computing the new size as
+CG(context).opcodes_size *= 4 immediately above the erealloc() call.
+The hardware trace does not yet prove this growth is the failing
+allocation, and reviews/206 explicitly declined to infer that the
+compiler arena or the PHP script must be reduced from the 32 KiB size
+alone -- it directed adding boundary markers to confirm or rule out
+this specific allocation, plus markers splitting the rest of
+zend_emit_op_tmp(), before any allocation size or growth policy is
+changed.
+
+reviews/206 directed adding one off-by-default, allocation-free
+diagnostic flag, MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS: in
+zend_emit_op_tmp(), markers immediately before and after get_next_op()
+when opcode == ZEND_QM_ASSIGN, a marker after operand assignment, and
+a marker after zend_make_tmp_result() (immediately before return) --
+all scoped to ZEND_QM_ASSIGN only, since this function has many other,
+unrelated callers whose output would otherwise add noise; and, in
+get_next_op(), markers immediately before and after its erealloc()
+call, but only inside the branch where the opcode-array growth
+condition is actually taken (`next_op_num >=
+CG(context).opcodes_size`), reusing the existing
+microphp_compact_marker() facility and adding no allocation of its
+own. Keeps every existing statement's order and the diagnostics-off
+behavior exactly.
+
+Added:
+
+- Zend/zend_compile.c's get_next_op(): inside the existing
+  `if (UNEXPECTED(next_op_num >= CG(context).opcodes_size)) { ... }`
+  growth branch, the existing
+  `op_array->opcodes = erealloc(op_array->opcodes, CG(context).opcodes_size * sizeof(zend_op));`
+  statement is wrapped in
+  #ifdef MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS / #else / #endif. Under
+  the diagnostic, a self-sufficient extern declaration is followed by
+  microphp_compact_marker("MP:GNO:GROW:B"), the unchanged erealloc()
+  call, then microphp_compact_marker("MP:GNO:GROW:A"); under #else,
+  the original erealloc() call is byte-for-byte unchanged. The
+  `CG(context).opcodes_size *= 4;` size computation immediately above
+  and the rest of the function are untouched.
+- Zend/zend_compile.c's zend_emit_op_tmp(): a self-sufficient extern
+  declaration plus a guarded local
+  `bool microphp_diag_is_qm_assign = (opcode == ZEND_QM_ASSIGN);` at
+  function entry, then four guarded, ZEND_QM_ASSIGN-scoped marker
+  calls inserted between unchanged statements:
+  microphp_compact_marker("MP:EOT:B") before the existing
+  `zend_op *opline = get_next_op();` call,
+  microphp_compact_marker("MP:EOT:GETOP:A") immediately after it,
+  microphp_compact_marker("MP:EOT:OPERANDS:A") after the existing
+  op1/op2 SET_NODE blocks, and microphp_compact_marker("MP:EOT:A")
+  after the existing `if (result) { zend_make_tmp_result(result,
+  opline); }` block, immediately before the unchanged `return opline;`
+  statement.
+
+No other statement in either function is touched. Neither the
+compiler arena, opcode-array growth policy, VM stack, AST arena,
+object store, symbol table, the embedded script, module set, heap
+boundary, nor linker layout is modified.
+
+Regarding the growth condition itself: `next_op_num >=
+CG(context).opcodes_size` compares the just-incremented opcode count
+(`op_array->last++`, captured before the check) against the compiler
+context's currently allocated opcode-array capacity
+(`CG(context).opcodes_size`, itself set to `CG(context).opcodes_size *
+4` immediately before the erealloc() call this patch brackets) --
+i.e. the branch is taken exactly when the op-array has filled its
+current allocation and must grow to a new capacity four times as
+large, and the erealloc() call this patch instruments requests
+`CG(context).opcodes_size * sizeof(zend_op)` bytes for that new,
+already-quadrupled capacity. This patch does not itself determine
+what that computed byte count is on this build/target, nor claim the
+32 KiB failure originates in this branch -- per reviews/206's explicit
+instruction, that determination is left to the next hardware trace:
+if it shows MP:GNO:GROW:B without a following MP:GNO:GROW:A, this
+erealloc() is the failing call; otherwise, the failure lies elsewhere
+in zend_emit_op_tmp(), localized by the MP:EOT:* markers.
+
+Verified directly from the diff: every insertion is a pure guarded
+marker call (or, in get_next_op(), a guarded wrap of one pre-existing
+statement preserved verbatim in #else) between unchanged statements;
+no existing statement is deleted, reordered, or has its semantics
+altered; no existing condition is changed. With
+MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS undefined, this file is
+byte-for-byte identical to its pre-patches/056 state.
+
+This is temporary, reversible, off-by-default, allocation-free
+diagnostic instrumentation. Per reviews/206's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -155,7 +155,33 @@
+ 
+ 	if (UNEXPECTED(next_op_num >= CG(context).opcodes_size)) {
+ 		CG(context).opcodes_size *= 4;
++#ifdef MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS
++		/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++		 * (reviews/206). reviews/206 reported the real hardware
++		 * transcript for Stage 203 (repeat capture): MP:CC:TRUE:A
++		 * appeared (the true-arm zend_compile_expr(&true_node, true_ast)
++		 * call in zend_compile_conditional() returned), but
++		 * MP:CC:TRUEOP:A (patches/055, after the following
++		 * zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL)
++		 * call) did not appear before "malloc 32768 failed". Therefore
++		 * zend_emit_op_tmp() did not return. It begins with
++		 * get_next_op(), which can grow the opcode array through
++		 * erealloc() when next_op_num >= CG(context).opcodes_size (the
++		 * requested size being CG(context).opcodes_size * 4, computed
++		 * just above this block) -- but the hardware trace does not yet
++		 * prove this growth is the failing allocation. This diagnostic
++		 * brackets only the erealloc() call itself, only when this
++		 * growth branch is actually taken, so a future hardware capture
++		 * can confirm or rule out this specific allocation before
++		 * inferring anything about the compiler arena or the embedded
++		 * script. See reviews/206-codex-review-stage-203-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++		microphp_compact_marker("MP:GNO:GROW:B");
++		op_array->opcodes = erealloc(op_array->opcodes, CG(context).opcodes_size * sizeof(zend_op));
++		microphp_compact_marker("MP:GNO:GROW:A");
++#else
+ 		op_array->opcodes = erealloc(op_array->opcodes, CG(context).opcodes_size * sizeof(zend_op));
++#endif /* MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS */
+ 	}
+ 
+ 	next_op = &(op_array->opcodes[next_op_num]);
+@@ -2390,7 +2416,32 @@
+ 
+ static zend_op *zend_emit_op_tmp(znode *result, uint8_t opcode, znode *op1, znode *op2) /* {{{ */
+ {
++#ifdef MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/206). See get_next_op()'s comment above and
++	 * reviews/206-codex-review-stage-203-hardware.md for the full
++	 * rationale: the 77-byte script's ternary true arm reaches this
++	 * function via zend_compile_conditional()'s
++	 * zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL) call,
++	 * which did not return before "malloc 32768 failed". These markers
++	 * are scoped to opcode == ZEND_QM_ASSIGN only, bracketing
++	 * get_next_op(), operand assignment, and result/return, so a
++	 * future hardware capture can localize the failure to one of these
++	 * three intervals (or to get_next_op()'s own opcode-array growth,
++	 * separately instrumented there) without adding noise for this
++	 * function's other, unrelated callers. */
++extern void microphp_compact_marker(const char *marker);
++	bool microphp_diag_is_qm_assign = (opcode == ZEND_QM_ASSIGN);
++	if (microphp_diag_is_qm_assign) {
++		microphp_compact_marker("MP:EOT:B");
++	}
++#endif /* MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS */
+ 	zend_op *opline = get_next_op();
++#ifdef MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS
++	if (microphp_diag_is_qm_assign) {
++		microphp_compact_marker("MP:EOT:GETOP:A");
++	}
++#endif /* MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS */
+ 	opline->opcode = opcode;
+ 
+ 	if (op1 != NULL) {
+@@ -2400,10 +2451,20 @@
+ 	if (op2 != NULL) {
+ 		SET_NODE(opline->op2, op2);
+ 	}
++#ifdef MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS
++	if (microphp_diag_is_qm_assign) {
++		microphp_compact_marker("MP:EOT:OPERANDS:A");
++	}
++#endif /* MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS */
+ 
+ 	if (result) {
+ 		zend_make_tmp_result(result, opline);
+ 	}
++#ifdef MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS
++	if (microphp_diag_is_qm_assign) {
++		microphp_compact_marker("MP:EOT:A");
++	}
++#endif /* MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS */
+ 
+ 	return opline;
+ }
