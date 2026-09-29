@@ -1519,16 +1519,27 @@
   `CG(arena)` becomes `zend_arena_create(1024)`, leaving roughly 4 KiB
   free for the AST arena and op-array work rather than shrinking the
   AST arena itself further. The existing `MP:IC:ARENA` marker is
-  reused; no new marker was added. This is the next,
-  not-yet-observed-on-hardware target — per reviews/180's own
-  instruction, Stage 181 is a build-only implementation stage with no
+  reused; no new marker was added. Stage 181's hardware run
+  (reviews/182/184) confirmed the improvement: the 1 KiB compiler
+  arena caused one 4 KiB heap growth instead of the former 8 KiB,
+  leaving one 4 KiB page free after `init_compiler()` — but
+  `init_executor()` then failed `malloc 4096` before `MP:IE:VMSTACK`,
+  matching `MICROPHP_DIAG_SMALL_VM_STACK`'s own 4 KiB
+  `zend_vm_stack_init_ex()` request exactly, since the remaining 4 KiB
+  page cannot also satisfy a 4 KiB request once allocator bookkeeping
+  is accounted for. Stage 185 adds `MICROPHP_DIAG_TINY_VM_STACK`,
+  given the same explicit-precedence `#if`/`#elif`/`#else` treatment
+  over `MICROPHP_DIAG_SMALL_VM_STACK`: `zend_vm_stack_init_ex(1 *
+  1024)`, reusing the existing `MP:IE:VMSTACK` marker. This is the
+  next, not-yet-observed-on-hardware target — per reviews/184's own
+  instruction, Stage 185 is a build-only implementation stage with no
   hardware flash. The pre-Core heap picture remains fully reconciled
   (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
   registration 147,456 bytes; internal extension registration
   culminating in `standard` 86,016 bytes, now curated). Source
   execution and a validated device interaction model remain
   unverified.
-- 50 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 51 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1577,8 +1588,9 @@
   `patches/047-autoglobal-boundary-markers.patch`,
   `patches/048-lazy-gpcf-auto-globals-diag.patch`,
   `patches/049-small-ast-arena-diag.patch`,
-  `patches/050-tiny-compiler-arena-diag.patch` (all
-  thirty-two temporary runtime diagnostic instrumentation, intended for
+  `patches/050-tiny-compiler-arena-diag.patch`,
+  `patches/051-tiny-vm-stack-diag.patch` (all
+  thirty-three temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to

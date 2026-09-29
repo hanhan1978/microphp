@@ -1,0 +1,125 @@
+Subject: Add a reversible tiny initial Zend VM-stack page diagnostic
+
+reviews/182 accepted Stage 181 (the tiny initial compiler arena,
+patches/050) for hardware validation. reviews/184 reported the real
+hardware transcript (reviews/183): MINIT completed, RINIT entered
+zend_activate(), and MP:IC:ARENA/MP:IC:DATA/MP:IC:RSRC/MP:IC:STREAM/
+MP:IC:EXIT all appeared -- the 1 KiB compiler arena (patches/050)
+caused one 4 KiB heap growth instead of the former 8 KiB, leaving one
+4 KiB page free after init_compiler() (break 0x2007f000, 4,096 bytes
+remaining). Execution then reached "zend_activate: before
+init_executor", and the next event was "malloc 4096 failed to
+allocate memory" and panic; MP:IE:VMSTACK, MP:ZC:AST, and
+MICROPHP_RUNTIME_OK did not appear.
+
+Source localization in the review was unambiguous: under
+MICROPHP_DIAG_SMALL_VM_STACK, init_executor() next calls
+zend_vm_stack_init_ex(4 * 1024), and the existing MP:IE:VMSTACK marker
+is emitted only after that call returns, so the observed 4,096-byte
+failure before the marker matches that allocation exactly -- the
+remaining 4 KiB heap page cannot also satisfy a 4 KiB VM-stack request
+once allocator bookkeeping is accounted for.
+
+reviews/184 directed adding one off-by-default diagnostic,
+MICROPHP_DIAG_TINY_VM_STACK, that requests a 1 KiB initial VM-stack
+page instead (zend_vm_stack_init_ex(1 * 1024)), given explicit
+precedence over the existing MICROPHP_DIAG_SMALL_VM_STACK 4 KiB
+setting via an #if/#elif/#else chain (rather than a separate
+independent #ifdef), so both flags can remain active in the same
+candidate with precedence tested explicitly. The existing
+allocation-free MP:IE:VMSTACK marker is reused, emitted immediately
+after whichever VM-stack initialization was selected; no new marker
+was added. The existing 4 KiB diagnostic path and the upstream default
+path (zend_vm_stack_init(), no argument) are preserved byte-for-byte
+when the new setting is disabled. Neither the 1 KiB compiler arena,
+object store, symbol table, AST arena, embedded script, heap boundary,
+linker layout, nor module set is touched.
+
+Added in Zend/zend_execute_API.c's init_executor():
+
+- The shared `extern void microphp_compact_marker(const char *marker);`
+  declaration (already widened by patches/045 to cover
+  MICROPHP_DIAG_SMALL_VM_STACK and MICROPHP_DIAG_SMALL_OBJECT_STORE) is
+  widened again to also cover MICROPHP_DIAG_TINY_VM_STACK, so the
+  declaration remains available to any of the three flags
+  independently, without duplication.
+- The existing #ifdef MICROPHP_DIAG_SMALL_VM_STACK / #else / #endif
+  around the VM-stack initialization is restructured into
+  #if defined(MICROPHP_DIAG_TINY_VM_STACK) / #elif
+  defined(MICROPHP_DIAG_SMALL_VM_STACK) / #else / #endif. The new
+  first branch calls zend_vm_stack_init_ex(1 * 1024); followed by the
+  existing microphp_compact_marker("MP:IE:VMSTACK") call. The second
+  branch (zend_vm_stack_init_ex(4 * 1024); plus the same marker call,
+  with its original reviews/152 explanatory comment) and the #else
+  branch (zend_vm_stack_init();) are byte-for-byte unchanged from
+  before this patch, and are reached under exactly the same
+  conditions as before whenever MICROPHP_DIAG_TINY_VM_STACK is
+  undefined. No other statement in init_executor() is touched.
+
+Verified directly from the diff: the only change to previously
+existing behavior is that the second branch's condition changed from
+an unconditional #ifdef to an #elif guarded by the same macro,
+preserved verbatim, and the shared declaration's guard was widened
+(never narrowed) -- when MICROPHP_DIAG_TINY_VM_STACK is undefined,
+this produces byte-for-byte identical preprocessor output to the
+prior patches/045 state for every previously possible combination of
+MICROPHP_DIAG_SMALL_VM_STACK and MICROPHP_DIAG_SMALL_OBJECT_STORE
+being defined or not. With MICROPHP_DIAG_TINY_VM_STACK,
+MICROPHP_DIAG_SMALL_VM_STACK, and MICROPHP_DIAG_SMALL_OBJECT_STORE all
+undefined, this file is byte-for-byte identical to its
+pre-patches/051 state.
+
+This is temporary, reversible, off-by-default diagnostic
+instrumentation. Per reviews/184's explicit instruction, no hardware
+flash was performed in this implementation stage.
+
+--- a/Zend/zend_execute_API.c
++++ b/Zend/zend_execute_API.c
+@@ -149,10 +149,35 @@
+ 	EG(error_handling) = EH_NORMAL;
+ 	EG(flags) = EG_FLAGS_INITIAL;
+ 
+-#if defined(MICROPHP_DIAG_SMALL_VM_STACK) || defined(MICROPHP_DIAG_SMALL_OBJECT_STORE)
++#if defined(MICROPHP_DIAG_TINY_VM_STACK) || defined(MICROPHP_DIAG_SMALL_VM_STACK) || defined(MICROPHP_DIAG_SMALL_OBJECT_STORE)
+ extern void microphp_compact_marker(const char *marker);
+-#endif /* MICROPHP_DIAG_SMALL_VM_STACK || MICROPHP_DIAG_SMALL_OBJECT_STORE */
+-#ifdef MICROPHP_DIAG_SMALL_VM_STACK
++#endif /* MICROPHP_DIAG_TINY_VM_STACK || MICROPHP_DIAG_SMALL_VM_STACK || MICROPHP_DIAG_SMALL_OBJECT_STORE */
++#if defined(MICROPHP_DIAG_TINY_VM_STACK)
++	/* MicroPHP: temporary, off-by-default diagnostic (reviews/184).
++	 * reviews/184 reported the real hardware transcript for Stage 181:
++	 * the 1 KiB compiler arena (patches/050) caused one 4 KiB heap
++	 * growth instead of the former 8 KiB, leaving one 4 KiB page free
++	 * after init_compiler() (break 0x2007f000, 4,096 bytes remaining).
++	 * Execution then reached "zend_activate: before init_executor",
++	 * and the next event was "malloc 4096 failed", with MP:IE:VMSTACK
++	 * absent -- under MICROPHP_DIAG_SMALL_VM_STACK, init_executor()
++	 * next calls zend_vm_stack_init_ex(4 * 1024), and the marker is
++	 * emitted only after that call returns, so the observed 4,096-byte
++	 * failure before the marker matches that allocation exactly: the
++	 * remaining 4 KiB page cannot also satisfy a 4 KiB VM-stack request
++	 * once allocator bookkeeping is accounted for. This diagnostic
++	 * requests a 1 KiB initial VM-stack page instead, which should fit
++	 * within the final 4 KiB heap page and may leave room inside it
++	 * for the already-reduced object store and later compiler data.
++	 * This flag takes precedence over MICROPHP_DIAG_SMALL_VM_STACK so
++	 * both can remain active in the same candidate with precedence
++	 * tested explicitly; the stock zend_vm_stack_init() path is
++	 * unreachable whenever either flag is set. Reuses the existing
++	 * allocation-free MP:IE:VMSTACK marker; no new marker is added.
++	 * See reviews/184-codex-review-stage-181-hardware.md. */
++	zend_vm_stack_init_ex(1 * 1024);
++	microphp_compact_marker("MP:IE:VMSTACK");
++#elif defined(MICROPHP_DIAG_SMALL_VM_STACK)
+ 	/* MicroPHP: temporary, off-by-default diagnostic (reviews/152).
+ 	 * reviews/152 reported the real hardware transcript for Stage 149:
+ 	 * skipping standard's url_scanner_ex MINIT retained the page Stage
+@@ -182,7 +207,7 @@
+ 	microphp_compact_marker("MP:IE:VMSTACK");
+ #else
+ 	zend_vm_stack_init();
+-#endif /* MICROPHP_DIAG_SMALL_VM_STACK */
++#endif /* MICROPHP_DIAG_TINY_VM_STACK / MICROPHP_DIAG_SMALL_VM_STACK */
+ 
+ #ifdef MICROPHP_DIAG_SMALL_SYMBOL_TABLE
+ 	/* MicroPHP: temporary, off-by-default diagnostic (reviews/160).
