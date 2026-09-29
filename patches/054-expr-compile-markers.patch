@@ -1,0 +1,185 @@
+Subject: Add reversible allocation-free expression/conditional compilation boundary markers
+
+reviews/194 accepted Stage 193 (the statement/echo compilation
+markers, patches/053) for hardware validation. reviews/197 reported
+the real hardware transcripts (reviews/195, an incomplete first
+capture, and reviews/196, the complete repeat capture): parsing,
+op-array initialization, dispatch into zend_compile_stmt(), and entry
+into zend_compile_echo() all succeeded again (MP:ZC:STMT:B,
+MP:CTS:STMT:B, MP:CE:EXPR:B all appeared), but "malloc 32768 failed to
+allocate memory" occurred inside zend_compile_echo()'s
+zend_compile_expr(&expr_node, expr_ast) call itself, before
+MP:CE:EXPR:A, MP:CE:EMIT:A, and MP:CTS:STMT:A.
+
+The 77-byte script's echo operand is a ternary expression,
+`(2 + 2 === 4) ? "MICROPHP_RUNTIME_OK\n" : "MICROPHP_RUNTIME_FAILED\n"`.
+Source inspection in the review found zend_compile_expr() checks the
+stack limit, takes a short-circuit checkpoint, dispatches by AST kind
+through zend_compile_expr_inner(), and commits that checkpoint. For a
+conditional AST, the dispatch enters zend_compile_conditional(), which
+compiles the condition, emits a conditional jump, compiles the true
+and false arms, and emits their opcodes. The current markers could not
+identify which of those steps requests 32 KiB, and reviews/197
+explicitly found no source evidence yet supporting shrinking that
+request -- it directed splitting this expression path with more
+boundary markers instead.
+
+reviews/197 also directed checking whether ZEND_CHECK_STACK_LIMIT is
+enabled for this target; `main/php_config.h` shows
+`/* #undef ZEND_CHECK_STACK_LIMIT */`, so it is not enabled here, and
+per the review's own conditional instruction ("If it is, include...")
+no stack-limit marker was added.
+
+reviews/197 directed adding one off-by-default, allocation-free
+diagnostic flag, MICROPHP_DIAG_EXPR_COMPILE_MARKERS, with a marker
+immediately before and after the outer zend_compile_expr_inner(result,
+ast) call in zend_compile_expr() -- since that function is recursive,
+bracketed by a function-local depth counter so the marker fires only
+for the outermost invocation, keeping the transcript interpretable for
+this single-echo-expression validation script without allocating
+anything to format a depth number -- and markers in
+zend_compile_conditional() at entry and after compiling the condition,
+emitting the conditional jump, compiling the true arm, and compiling
+the false arm. All calls reuse the existing microphp_compact_marker()
+facility and are guarded by the same new flag.
+
+Added, each function with its own self-contained extern declaration
+(separate scopes):
+
+- Zend/zend_compile.c's zend_compile_expr(): the existing
+  `zend_compile_expr_inner(result, ast);` statement is bracketed by
+  microphp_compact_marker("MP:CEX:B") before and
+  microphp_compact_marker("MP:CEX:A") after, each guarded by a
+  function-local `static int microphp_diag_expr_depth` counter so only
+  the outermost call (depth 0 on entry) emits a marker; the counter is
+  incremented before the call and decremented after, regardless of
+  outermost status, so nested recursive calls are correctly tracked
+  without themselves printing. The existing checkpoint/commit calls
+  and zend_check_stack_limit() are untouched.
+- Zend/zend_compile.c's zend_compile_conditional(): microphp_compact_marker("MP:CC:B")
+  immediately on entry (before the existing AST-child extraction and
+  error-diagnostic block, all of which are unchanged), then
+  microphp_compact_marker("MP:CC:COND:A") after the existing
+  zend_compile_expr(&cond_node, cond_ast) call,
+  microphp_compact_marker("MP:CC:JMPZ:A") after the existing
+  opnum_jmpz = zend_emit_cond_jump(...) call,
+  microphp_compact_marker("MP:CC:TRUE:A") after the existing
+  zend_compile_expr(&true_node, true_ast) call, and
+  microphp_compact_marker("MP:CC:FALSE:A") after the existing
+  zend_compile_expr(&false_node, false_ast) call. The
+  zend_compile_shorthand_conditional() early-return path (unused by
+  this project's ternary, which has both arms) and every other
+  statement are unchanged.
+
+No other statement in either function is touched. Neither the
+compiler arena, VM stack, AST arena, object store, symbol table, the
+embedded script, module set, heap boundary, nor linker layout is
+modified; no 32 KiB allocation is reduced or bypassed.
+
+Verified directly from the diff: every insertion is a pure guarded
+marker call (or, for the depth counter, a guarded local declaration
+and guarded increment/decrement) between unchanged statements; no
+existing statement is deleted, reordered, or has its semantics
+altered; no existing condition is changed. With
+MICROPHP_DIAG_EXPR_COMPILE_MARKERS undefined, this file is
+byte-for-byte identical to its pre-patches/054 state.
+
+This is temporary, reversible, off-by-default, allocation-free
+diagnostic instrumentation. Per reviews/197's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -10609,6 +10609,21 @@
+ 
+ static void zend_compile_conditional(znode *result, zend_ast *ast) /* {{{ */
+ {
++#ifdef MICROPHP_DIAG_EXPR_COMPILE_MARKERS
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/197). See zend_compile_expr()'s comment above and
++	 * reviews/197-codex-review-stage-193-hardware.md for the full
++	 * rationale: the 77-byte validation script's echo operand is the
++	 * ternary this function compiles. These markers bracket its four
++	 * broad steps -- compiling the condition, emitting the conditional
++	 * jump, compiling the true arm, and compiling the false arm -- so a
++	 * future hardware capture can identify which one requests 32 KiB.
++	 * A self-sufficient extern declaration is provided here since this
++	 * function is a separate scope from zend_compile_expr()'s own
++	 * declaration. */
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:CC:B");
++#endif /* MICROPHP_DIAG_EXPR_COMPILE_MARKERS */
+ 	zend_ast *cond_ast = ast->child[0];
+ 	zend_ast *true_ast = ast->child[1];
+ 	zend_ast *false_ast = ast->child[2];
+@@ -10647,10 +10662,19 @@
+ 	}
+ 
+ 	zend_compile_expr(&cond_node, cond_ast);
++#ifdef MICROPHP_DIAG_EXPR_COMPILE_MARKERS
++	microphp_compact_marker("MP:CC:COND:A");
++#endif /* MICROPHP_DIAG_EXPR_COMPILE_MARKERS */
+ 
+ 	opnum_jmpz = zend_emit_cond_jump(ZEND_JMPZ, &cond_node, 0);
++#ifdef MICROPHP_DIAG_EXPR_COMPILE_MARKERS
++	microphp_compact_marker("MP:CC:JMPZ:A");
++#endif /* MICROPHP_DIAG_EXPR_COMPILE_MARKERS */
+ 
+ 	zend_compile_expr(&true_node, true_ast);
++#ifdef MICROPHP_DIAG_EXPR_COMPILE_MARKERS
++	microphp_compact_marker("MP:CC:TRUE:A");
++#endif /* MICROPHP_DIAG_EXPR_COMPILE_MARKERS */
+ 
+ 	zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL);
+ 
+@@ -10659,6 +10683,9 @@
+ 	zend_update_jump_target_to_next(opnum_jmpz);
+ 
+ 	zend_compile_expr(&false_node, false_ast);
++#ifdef MICROPHP_DIAG_EXPR_COMPILE_MARKERS
++	microphp_compact_marker("MP:CC:FALSE:A");
++#endif /* MICROPHP_DIAG_EXPR_COMPILE_MARKERS */
+ 
+ 	opline_qm_assign2 = zend_emit_op(NULL, ZEND_QM_ASSIGN, &false_node, NULL);
+ 	SET_NODE(opline_qm_assign2->result, result);
+@@ -12080,7 +12107,40 @@
+ 	zend_check_stack_limit();
+ 
+ 	uint32_t checkpoint = zend_short_circuiting_checkpoint();
++#ifdef MICROPHP_DIAG_EXPR_COMPILE_MARKERS
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/197). reviews/197 reported the real hardware transcript
++	 * for Stage 193 (repeat capture): parsing, op-array initialization,
++	 * dispatch into zend_compile_stmt(), and entry into
++	 * zend_compile_echo() all succeeded (MP:ZC:STMT:B, MP:CTS:STMT:B,
++	 * MP:CE:EXPR:B all appeared), but "malloc 32768 failed" occurred
++	 * inside zend_compile_expr(&expr_node, expr_ast)'s own call, before
++	 * MP:CE:EXPR:A. The 77-byte script's echo operand is a ternary
++	 * `(2 + 2 === 4) ? "..." : "..."`, so zend_compile_expr_inner()
++	 * dispatches to zend_compile_conditional(). This diagnostic
++	 * brackets zend_compile_expr_inner()'s call here; because
++	 * zend_compile_expr() is itself recursive (every sub-expression,
++	 * including the ternary's condition and both arms, is compiled via
++	 * a nested call), a function-local depth counter limits the marker
++	 * to only the outermost invocation for this single-echo-expression
++	 * validation script, keeping the transcript interpretable without
++	 * allocating anything to format a depth number. See
++	 * reviews/197-codex-review-stage-193-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++	static int microphp_diag_expr_depth = 0;
++	bool microphp_diag_expr_is_outermost = (microphp_diag_expr_depth == 0);
++	if (microphp_diag_expr_is_outermost) {
++		microphp_compact_marker("MP:CEX:B");
++	}
++	microphp_diag_expr_depth++;
++#endif /* MICROPHP_DIAG_EXPR_COMPILE_MARKERS */
+ 	zend_compile_expr_inner(result, ast);
++#ifdef MICROPHP_DIAG_EXPR_COMPILE_MARKERS
++	microphp_diag_expr_depth--;
++	if (microphp_diag_expr_is_outermost) {
++		microphp_compact_marker("MP:CEX:A");
++	}
++#endif /* MICROPHP_DIAG_EXPR_COMPILE_MARKERS */
+ 	zend_short_circuiting_commit(checkpoint, result, ast);
+ }
+ 

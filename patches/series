@@ -52,3 +52,4 @@
 051-tiny-vm-stack-diag.patch
 052-compile-boundary-markers.patch
 053-stmt-compile-markers.patch
+054-expr-compile-markers.patch

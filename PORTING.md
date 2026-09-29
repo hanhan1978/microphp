@@ -1560,15 +1560,33 @@
   the ordinary-statement dispatch itself, `MP:CE:EXPR:B`/`:A` around
   `zend_compile_expr()`, and `MP:CE:EMIT:A` after `zend_emit_op()`) to
   narrow the 32 KiB request to one of those steps before proposing
-  another reduction. This is the next, not-yet-observed-on-hardware
-  target — per reviews/192's own instruction, Stage 193 is a
-  build-only implementation stage with no hardware flash. The pre-Core
-  heap picture remains fully reconciled (`zend_startup()` 151,552
-  bytes; PHP-core plus Zend ini-entry registration 147,456 bytes;
-  internal extension registration culminating in `standard` 86,016
-  bytes, now curated). Source execution and a validated device
-  interaction model remain unverified.
-- 53 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  another reduction. Stage 193's hardware run (reviews/194/197,
+  needing a repeat capture after an incomplete first attempt) narrowed
+  it further: `MP:ZC:STMT:B`, `MP:CTS:STMT:B`, and `MP:CE:EXPR:B` all
+  appeared, but `malloc 32768 failed` occurred inside
+  `zend_compile_echo()`'s own `zend_compile_expr()` call, before
+  `MP:CE:EXPR:A`. The 77-byte script's echo operand is a ternary
+  expression, so `zend_compile_expr_inner()` dispatches to
+  `zend_compile_conditional()`, whose four broad steps (condition,
+  conditional jump, true arm, false arm) the existing markers still
+  couldn't distinguish. Stage 198 adds
+  `MICROPHP_DIAG_EXPR_COMPILE_MARKERS`: a depth-guarded marker pair
+  (`MP:CEX:B`/`:A`) around `zend_compile_expr()`'s own
+  `zend_compile_expr_inner()` call (limited to the outermost
+  invocation, since the function recurses for every sub-expression),
+  plus five markers in `zend_compile_conditional()`
+  (`MP:CC:B` on entry, then `MP:CC:COND:A`, `MP:CC:JMPZ:A`,
+  `MP:CC:TRUE:A`, and `MP:CC:FALSE:A`). `ZEND_CHECK_STACK_LIMIT` was
+  confirmed `#undef`'d for this target, so no stack-limit marker was
+  needed. This is the next, not-yet-observed-on-hardware target — per
+  reviews/197's own instruction, Stage 198 is a build-only
+  implementation stage with no hardware flash. The pre-Core heap
+  picture remains fully reconciled (`zend_startup()` 151,552 bytes;
+  PHP-core plus Zend ini-entry registration 147,456 bytes; internal
+  extension registration culminating in `standard` 86,016 bytes, now
+  curated). Source execution and a validated device interaction model
+  remain unverified.
+- 54 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1620,8 +1638,9 @@
   `patches/050-tiny-compiler-arena-diag.patch`,
   `patches/051-tiny-vm-stack-diag.patch`,
   `patches/052-compile-boundary-markers.patch`,
-  `patches/053-stmt-compile-markers.patch` (all
-  thirty-five temporary runtime diagnostic instrumentation, intended for
+  `patches/053-stmt-compile-markers.patch`,
+  `patches/054-expr-compile-markers.patch` (all
+  thirty-six temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
