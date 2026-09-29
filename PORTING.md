@@ -1546,15 +1546,29 @@
   compact markers (`MP:ZC:PARSE:B`/`:A`, `MP:ZC:OPARR:B`/`:A`,
   `MP:ZC:STMT:B`/`:A`), so the next hardware capture can localize
   exactly which interval requests 32 KiB before any further size
-  reduction is proposed. This is the next, not-yet-observed-on-hardware
-  target — per reviews/188's own instruction, Stage 189 is a
+  reduction is proposed. Stage 189's hardware run (reviews/190/192)
+  localized it further: the marker sequence reached `MP:ZC:PARSE:B`/`:A`,
+  `MP:ZC:OPARR:B`/`:A`, and `MP:ZC:STMT:B`, but `malloc 32768 failed`
+  before `MP:ZC:STMT:A` — parsing and op-array initialization
+  completed, and the failing allocation is inside
+  `zend_compile_top_stmt()`'s own `zend_compile_stmt(ast)` call. Source
+  inspection found the 77-byte script's single echo statement
+  dispatches to `zend_compile_echo()`, whose `zend_compile_expr()` and
+  `zend_emit_op()` calls the existing markers still couldn't
+  distinguish. Stage 193 adds `MICROPHP_DIAG_STMT_COMPILE_MARKERS`,
+  five more allocation-free markers (`MP:CTS:STMT:B`/`:A` bracketing
+  the ordinary-statement dispatch itself, `MP:CE:EXPR:B`/`:A` around
+  `zend_compile_expr()`, and `MP:CE:EMIT:A` after `zend_emit_op()`) to
+  narrow the 32 KiB request to one of those steps before proposing
+  another reduction. This is the next, not-yet-observed-on-hardware
+  target — per reviews/192's own instruction, Stage 193 is a
   build-only implementation stage with no hardware flash. The pre-Core
   heap picture remains fully reconciled (`zend_startup()` 151,552
   bytes; PHP-core plus Zend ini-entry registration 147,456 bytes;
   internal extension registration culminating in `standard` 86,016
   bytes, now curated). Source execution and a validated device
   interaction model remain unverified.
-- 52 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 53 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1605,8 +1619,9 @@
   `patches/049-small-ast-arena-diag.patch`,
   `patches/050-tiny-compiler-arena-diag.patch`,
   `patches/051-tiny-vm-stack-diag.patch`,
-  `patches/052-compile-boundary-markers.patch` (all
-  thirty-four temporary runtime diagnostic instrumentation, intended for
+  `patches/052-compile-boundary-markers.patch`,
+  `patches/053-stmt-compile-markers.patch` (all
+  thirty-five temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to

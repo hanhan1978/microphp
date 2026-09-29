@@ -1,0 +1,139 @@
+Subject: Add reversible allocation-free statement/echo compilation boundary markers
+
+reviews/190 accepted Stage 189 (the zend_compile() boundary markers,
+patches/052) for hardware validation. reviews/192 reported the real
+hardware transcript (reviews/191): the 1 KiB compiler arena, 1 KiB VM
+stack, 1 KiB AST arena, full RINIT, and entry into script compilation
+all succeeded again. The final new marker sequence was MP:ZC:AST,
+MP:ZC:PARSE:B, MP:ZC:PARSE:A, MP:ZC:OPARR:B, MP:ZC:OPARR:A,
+MP:ZC:STMT:B, then "malloc 32768 failed to allocate memory" and panic.
+MP:ZC:STMT:A and MICROPHP_RUNTIME_OK did not appear. Therefore parsing
+and initial op-array allocation completed, and the failing allocation
+is inside zend_compile_top_stmt(CG(ast)) -- specifically its
+zend_compile_stmt(ast) call for this project's 77-byte echo-expression
+validation script.
+
+Source inspection in the review found zend_compile_top_stmt()
+dispatches an ordinary statement to zend_compile_stmt(), which for an
+echo statement reaches zend_compile_echo() (Zend/zend_compile.c),
+whose zend_compile_expr(&expr_node, expr_ast) call compiles the echo's
+expression and whose zend_emit_op(NULL, ZEND_ECHO, &expr_node, NULL)
+call emits the ECHO opcode. The current markers do not distinguish
+these steps, and reviews/192 explicitly directed adding boundary
+markers to distinguish them rather than attributing the 32 KiB request
+to any one of them before it is measured.
+
+reviews/192 directed adding one off-by-default, allocation-free
+diagnostic flag, MICROPHP_DIAG_STMT_COMPILE_MARKERS, with markers
+immediately before and after zend_compile_top_stmt()'s
+zend_compile_stmt(ast) call in its ordinary-statement branch only (the
+root ZEND_AST_STMT_LIST recursion and the FUNC_DECL/CLASS branches
+retain their existing behavior unchanged), and, inside
+zend_compile_echo(), markers around zend_compile_expr() and after
+zend_emit_op(). Reuses the existing microphp_compact_marker()
+facility; no long formatted heap report or allocator logging in the
+hot path.
+
+Added, all under the new flag, each with its own self-contained extern
+declaration (the two functions are separate scopes):
+
+- Zend/zend_compile.c's zend_compile_echo(): microphp_compact_marker("MP:CE:EXPR:B")
+  immediately before zend_compile_expr(&expr_node, expr_ast), then
+  microphp_compact_marker("MP:CE:EXPR:A") immediately after it returns,
+  then (after the existing opline = zend_emit_op(...) call, unchanged)
+  microphp_compact_marker("MP:CE:EMIT:A"). The trailing
+  opline->extended_value = 0; statement is common to both branches and
+  untouched.
+- Zend/zend_compile.c's zend_compile_top_stmt(): in the ordinary-
+  statement else branch, microphp_compact_marker("MP:CTS:STMT:B")
+  immediately before, and microphp_compact_marker("MP:CTS:STMT:A")
+  immediately after, the existing zend_compile_stmt(ast) call. The
+  preceding ZEND_AST_STMT_LIST recursion, the FUNC_DECL and CLASS
+  branches, and the trailing zend_verify_namespace() call are
+  untouched.
+
+No other statement in either function is touched. Neither the
+compiler arena, VM stack, AST arena, object store, symbol table, the
+embedded script, module set, heap boundary, nor linker layout is
+modified.
+
+Verified directly from the diff: every insertion is a pure guarded
+marker call between unchanged statements; no existing statement is
+deleted, reordered, or has its semantics altered; no existing
+condition is changed. With MICROPHP_DIAG_STMT_COMPILE_MARKERS
+undefined, this file is byte-for-byte identical to its
+pre-patches/053 state.
+
+This is temporary, reversible, off-by-default, allocation-free
+diagnostic instrumentation. Per reviews/192's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -5868,9 +5868,31 @@
+ 	zend_ast *expr_ast = ast->child[0];
+ 
+ 	znode expr_node;
++#ifdef MICROPHP_DIAG_STMT_COMPILE_MARKERS
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/192). See zend_compile_top_stmt()'s comment below and
++	 * reviews/192-codex-review-stage-189-hardware.md for the full
++	 * rationale: this project's 77-byte validation script is a single
++	 * echo expression, so zend_compile_echo() is the ordinary
++	 * statement zend_compile_stmt() dispatches to. These markers
++	 * bracket zend_compile_expr() (expression compilation) and
++	 * zend_emit_op() (opcode emission) separately so a future
++	 * hardware capture can identify which one requests 32 KiB. A
++	 * self-sufficient extern declaration is provided here since this
++	 * function is a separate scope from zend_compile_top_stmt()'s own
++	 * declaration further down the file. */
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:CE:EXPR:B");
+ 	zend_compile_expr(&expr_node, expr_ast);
++	microphp_compact_marker("MP:CE:EXPR:A");
+ 
+ 	opline = zend_emit_op(NULL, ZEND_ECHO, &expr_node, NULL);
++	microphp_compact_marker("MP:CE:EMIT:A");
++#else
++	zend_compile_expr(&expr_node, expr_ast);
++
++	opline = zend_emit_op(NULL, ZEND_ECHO, &expr_node, NULL);
++#endif /* MICROPHP_DIAG_STMT_COMPILE_MARKERS */
+ 	opline->extended_value = 0;
+ }
+ /* }}} */
+@@ -11757,7 +11779,34 @@
+ 		zend_compile_class_decl(NULL, ast, 1);
+ 		CG(zend_lineno) = ((zend_ast_decl *) ast)->end_lineno;
+ 	} else {
++#ifdef MICROPHP_DIAG_STMT_COMPILE_MARKERS
++		/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++		 * (reviews/192). reviews/192 reported the real hardware
++		 * transcript for Stage 189: the 1 KiB compiler arena, 1 KiB VM
++		 * stack, 1 KiB AST arena, full RINIT, and entry into script
++		 * compilation all succeeded again, and the marker sequence
++		 * reached MP:ZC:PARSE:B/A and MP:ZC:OPARR:B/A before
++		 * MP:ZC:STMT:B -- but "malloc 32768 failed" occurred before
++		 * MP:ZC:STMT:A, so the failing allocation is inside
++		 * zend_compile_top_stmt()'s own zend_compile_stmt(ast) call
++		 * (Zend/zend_language_scanner.l, patches/052) for this
++		 * project's 77-byte echo-expression validation script. Source
++		 * inspection found zend_compile_stmt() dispatches an ordinary
++		 * statement to zend_compile_echo(), which calls
++		 * zend_compile_expr() then zend_emit_op(); the current markers
++		 * do not distinguish those steps. This diagnostic brackets only
++		 * the ordinary-statement zend_compile_stmt(ast) call below with
++		 * allocation-free markers, leaving the root
++		 * ZEND_AST_STMT_LIST recursion above and the FUNC_DECL/CLASS
++		 * branches untouched. See
++		 * reviews/192-codex-review-stage-189-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++		microphp_compact_marker("MP:CTS:STMT:B");
++		zend_compile_stmt(ast);
++		microphp_compact_marker("MP:CTS:STMT:A");
++#else
+ 		zend_compile_stmt(ast);
++#endif /* MICROPHP_DIAG_STMT_COMPILE_MARKERS */
+ 	}
+ 	if (ast->kind != ZEND_AST_NAMESPACE && ast->kind != ZEND_AST_HALT_COMPILER) {
+ 		zend_verify_namespace();
