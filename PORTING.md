@@ -1578,15 +1578,27 @@
   (`MP:CC:B` on entry, then `MP:CC:COND:A`, `MP:CC:JMPZ:A`,
   `MP:CC:TRUE:A`, and `MP:CC:FALSE:A`). `ZEND_CHECK_STACK_LIMIT` was
   confirmed `#undef`'d for this target, so no stack-limit marker was
-  needed. This is the next, not-yet-observed-on-hardware target — per
-  reviews/197's own instruction, Stage 198 is a build-only
-  implementation stage with no hardware flash. The pre-Core heap
-  picture remains fully reconciled (`zend_startup()` 151,552 bytes;
-  PHP-core plus Zend ini-entry registration 147,456 bytes; internal
-  extension registration culminating in `standard` 86,016 bytes, now
-  curated). Source execution and a validated device interaction model
-  remain unverified.
-- 54 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  needed. Stage 198's hardware run (reviews/199/202, again needing a
+  repeat capture) narrowed it further: `MP:CC:B`, `MP:CC:COND:A`,
+  `MP:CC:JMPZ:A`, and `MP:CC:TRUE:A` all appeared — condition, initial
+  jump, and true arm all compiled — but `malloc 32768 failed` before
+  `MP:CC:FALSE:A`. Source inspection found four operations in that
+  interval (the true-arm `zend_emit_op_tmp()`, `zend_emit_jump()`,
+  `zend_update_jump_target_to_next()`, and the false-arm
+  `zend_compile_expr()`) the existing markers couldn't distinguish.
+  Stage 203 adds `MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS`, four more
+  markers (`MP:CC:TRUEOP:A`, `MP:CC:JMP:A`, `MP:CC:TARGET:A`, and
+  `MP:CC:FALSE:B` immediately before the existing `MP:CC:FALSE:A`) to
+  isolate exactly which of the four requests 32 KiB before any size
+  change is proposed. This is the next, not-yet-observed-on-hardware
+  target — per reviews/202's own instruction, Stage 203 is a
+  build-only implementation stage with no hardware flash. The pre-Core
+  heap picture remains fully reconciled (`zend_startup()` 151,552
+  bytes; PHP-core plus Zend ini-entry registration 147,456 bytes;
+  internal extension registration culminating in `standard` 86,016
+  bytes, now curated). Source execution and a validated device
+  interaction model remain unverified.
+- 55 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1639,8 +1651,9 @@
   `patches/051-tiny-vm-stack-diag.patch`,
   `patches/052-compile-boundary-markers.patch`,
   `patches/053-stmt-compile-markers.patch`,
-  `patches/054-expr-compile-markers.patch` (all
-  thirty-six temporary runtime diagnostic instrumentation, intended for
+  `patches/054-expr-compile-markers.patch`,
+  `patches/055-conditional-step-markers.patch` (all
+  thirty-seven temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to

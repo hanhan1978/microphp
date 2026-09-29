@@ -1,0 +1,121 @@
+Subject: Add reversible allocation-free conditional true/false-arm boundary markers
+
+reviews/199 accepted Stage 198 (the expression/conditional compilation
+markers, patches/054) for hardware validation. reviews/202 reported
+the real hardware transcripts (reviews/200, an incomplete first
+capture that stopped partway through MP:CC:TRUE:A, and reviews/201,
+the complete repeat capture): MP:CEX:B, MP:CC:B, MP:CC:COND:A,
+MP:CC:JMPZ:A, and MP:CC:TRUE:A all appeared -- the condition, the
+initial conditional jump, and the true-arm expression all compiled --
+but "malloc 32768 failed to allocate memory" occurred before
+MP:CC:FALSE:A, MP:CEX:A, MP:CE:EXPR:A, and MICROPHP_RUNTIME_OK.
+
+Source inspection in the review found the interval between the
+true-arm expression marker and the existing MP:CC:FALSE:A marker
+contains four operations in order:
+zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL);
+zend_emit_jump(0); zend_update_jump_target_to_next(opnum_jmpz); and
+zend_compile_expr(&false_node, false_ast) -- with MP:CC:FALSE:A only
+after the last of these. The existing evidence could not distinguish
+which of the four requests 32 KiB, and reviews/202 explicitly found it
+does not yet justify shrinking that allocation; the 77-byte script
+remains unchanged and uses string literals in both ternary arms.
+
+reviews/202 directed adding one off-by-default, allocation-free
+diagnostic flag, MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS, with markers
+immediately after the true-arm zend_emit_op_tmp() call, after
+zend_emit_jump(0), after zend_update_jump_target_to_next(), and
+immediately before the false-arm zend_compile_expr() call (the
+existing MP:CC:FALSE:A marker remains after it, unchanged). All calls
+reuse the existing microphp_compact_marker() facility, guarded by the
+new flag, with the four existing operations kept in the same order and
+the diagnostics-off path preserved exactly.
+
+Added in Zend/zend_compile.c's zend_compile_conditional(), each a pure
+guarded insertion between unchanged statements:
+
+- microphp_compact_marker("MP:CC:TRUEOP:A") immediately after the
+  existing zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL);
+  call, with a self-sufficient extern declaration (this is a separate
+  diagnostic flag from MICROPHP_DIAG_EXPR_COMPILE_MARKERS, patches/054,
+  whose own declaration further up this function is not visible
+  unless that flag is also set).
+- microphp_compact_marker("MP:CC:JMP:A") immediately after the
+  existing opnum_jmp = zend_emit_jump(0); call.
+- microphp_compact_marker("MP:CC:TARGET:A") immediately after the
+  existing zend_update_jump_target_to_next(opnum_jmpz); call.
+- microphp_compact_marker("MP:CC:FALSE:B") immediately before the
+  existing zend_compile_expr(&false_node, false_ast); call. The
+  existing MP:CC:FALSE:A marker (patches/054), guarded by
+  MICROPHP_DIAG_EXPR_COMPILE_MARKERS, remains immediately after that
+  call, byte-for-byte unchanged.
+
+No other statement in zend_compile_conditional() is touched. Neither
+the compiler arena, VM stack, AST arena, object store, symbol table,
+the embedded script, module set, heap boundary, nor linker layout is
+modified; no 32 KiB allocation is reduced or bypassed.
+
+Verified directly from the diff: every insertion is a pure guarded
+marker call between unchanged statements; no existing statement is
+deleted, reordered, or has its semantics altered; no existing
+condition is changed. With MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS
+undefined, this file is byte-for-byte identical to its
+pre-patches/055 state (irrespective of
+MICROPHP_DIAG_EXPR_COMPILE_MARKERS, whose own guarded statements are
+entirely unaffected by this patch).
+
+This is temporary, reversible, off-by-default, allocation-free
+diagnostic instrumentation. Per reviews/202's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -10677,11 +10677,48 @@
+ #endif /* MICROPHP_DIAG_EXPR_COMPILE_MARKERS */
+ 
+ 	zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL);
++#ifdef MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/202). reviews/202 reported the real hardware transcript
++	 * for Stage 198 (repeat capture): MP:CC:B, MP:CC:COND:A,
++	 * MP:CC:JMPZ:A, and MP:CC:TRUE:A all appeared -- the condition, the
++	 * initial conditional jump, and the true-arm expression all
++	 * compiled -- but "malloc 32768 failed" occurred before
++	 * MP:CC:FALSE:A, MP:CEX:A, MP:CE:EXPR:A, and MICROPHP_RUNTIME_OK.
++	 * The failing request is therefore somewhere between the true-arm
++	 * expression marker and the end of false-arm expression
++	 * compilation, an interval containing four operations in order:
++	 * zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL),
++	 * zend_emit_jump(0), zend_update_jump_target_to_next(opnum_jmpz),
++	 * and zend_compile_expr(&false_node, false_ast) -- the existing
++	 * MP:CC:FALSE:A marker (patches/054) is only after the last of
++	 * these. This diagnostic adds one marker after each of the first
++	 * three, plus one immediately before the false-arm
++	 * zend_compile_expr() call, so a future hardware capture can
++	 * distinguish true-arm opcode emission, jump emission, target
++	 * update, and entry into false-arm expression compilation. A
++	 * self-sufficient extern declaration is provided here since this
++	 * is a separate diagnostic flag from MICROPHP_DIAG_EXPR_COMPILE_MARKERS
++	 * (patches/054), whose own declaration further up this function is
++	 * not visible unless that flag is also set. See
++	 * reviews/202-codex-review-stage-198-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:CC:TRUEOP:A");
++#endif /* MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS */
+ 
+ 	opnum_jmp = zend_emit_jump(0);
++#ifdef MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS
++	microphp_compact_marker("MP:CC:JMP:A");
++#endif /* MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS */
+ 
+ 	zend_update_jump_target_to_next(opnum_jmpz);
++#ifdef MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS
++	microphp_compact_marker("MP:CC:TARGET:A");
++#endif /* MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS */
+ 
++#ifdef MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS
++	microphp_compact_marker("MP:CC:FALSE:B");
++#endif /* MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS */
+ 	zend_compile_expr(&false_node, false_ast);
+ #ifdef MICROPHP_DIAG_EXPR_COMPILE_MARKERS
+ 	microphp_compact_marker("MP:CC:FALSE:A");
