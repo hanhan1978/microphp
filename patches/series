@@ -50,3 +50,4 @@
 049-small-ast-arena-diag.patch
 050-tiny-compiler-arena-diag.patch
 051-tiny-vm-stack-diag.patch
+052-compile-boundary-markers.patch

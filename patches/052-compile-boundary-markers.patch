@@ -1,0 +1,152 @@
+Subject: Add reversible allocation-free zend_compile() boundary markers
+
+reviews/186 accepted Stage 185 (the tiny initial VM-stack page,
+patches/051) for hardware validation. reviews/188 reported the real
+hardware transcript (reviews/187): the 1 KiB VM stack worked, and
+execution advanced through RINIT into compilation of the embedded PHP
+script. MP:ZC:AST appeared, proving the 1 KiB AST arena (patches/049)
+was created successfully. The next captured event was "malloc 32768
+failed to allocate memory", with neither MICROPHP_RUNTIME_OK nor
+"MicroPHP: script executed successfully." appearing. The capture
+stopped immediately after that allocation failure (treated as a
+capture limit, not evidence of recovery).
+
+The review explicitly declined to attribute this failure to the AST
+arena's own creation (its success marker, MP:ZC:AST, is present) and
+instead identified three remaining broad steps inside zend_compile()
+(Zend/zend_language_scanner.l) that the current markers cannot
+distinguish: zendparse(), op-array initialization, and
+zend_compile_top_stmt(CG(ast)) (AST-to-bytecode compilation). reviews/188
+explicitly directed adding allocation-free boundary markers only, with
+no memory-size change, to localize which interval the 32,768-byte
+request falls in, rather than reducing any allocation before its
+caller is proven.
+
+reviews/188 directed adding one new off-by-default diagnostic flag,
+MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS, with markers immediately before
+and after zendparse() (MP:ZC:PARSE:B / MP:ZC:PARSE:A), around op-array
+initialization (MP:ZC:OPARR:B / MP:ZC:OPARR:A), and around
+zend_compile_top_stmt(CG(ast)) (MP:ZC:STMT:B / MP:ZC:STMT:A) --
+allocation-free only, reusing the existing microphp_compact_marker()
+facility, with no heap report and no change to any memory size, arena,
+parser/lexer logic, or other structure. Because zendparse()'s return
+value gates the surrounding if, the diagnostic captures that return
+value in a local variable so the marker calls can bracket the parse
+call itself while the existing control flow (if (!zendparse())) is
+reproduced exactly via the captured value; the #else path keeps the
+original if (!zendparse()) statement byte-for-byte.
+
+Per reviews/188's explicit instruction, only the canonical scanner
+source Zend/zend_language_scanner.l is patched; the generated
+Zend/zend_language_scanner.c is not part of php-src's own Git tree
+(confirmed by prior stages via `git -C php-src ls-files`) and is
+regenerated fresh from the patched .l source by this project's own
+`prepare-php` step, which was reconfirmed this stage.
+
+Added in Zend/zend_language_scanner.l's zend_compile():
+
+- A self-sufficient `extern void microphp_compact_marker(const char
+  *marker);` declaration, guarded solely by
+  MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS (independent of
+  MICROPHP_DIAG_SMALL_AST_ARENA's own declaration a few lines above,
+  which is not visible unless that flag is also set).
+- The zendparse() call site: under the diagnostic, `microphp_compact_marker("MP:ZC:PARSE:B")`,
+  then `int microphp_diag_zendparse_rv = zendparse();`, then
+  `microphp_compact_marker("MP:ZC:PARSE:A")`, then
+  `if (!microphp_diag_zendparse_rv) {`; under #else,
+  `if (!zendparse()) {` unchanged. The body of that if-block, and
+  everything after its closing brace, is common to both branches and
+  entirely unmodified.
+- Inside that if-block: `microphp_compact_marker("MP:ZC:OPARR:B")`
+  immediately before, and `microphp_compact_marker("MP:ZC:OPARR:A")`
+  immediately after, the existing three-statement op-array
+  initialization (`op_array = emalloc(...)`, `init_op_array(...)`,
+  `CG(active_op_array) = op_array`) -- each a pure guarded insertion,
+  the three statements between them untouched.
+- `microphp_compact_marker("MP:ZC:STMT:B")` immediately before, and
+  `microphp_compact_marker("MP:ZC:STMT:A")` immediately after, the
+  existing `zend_compile_top_stmt(CG(ast));` call -- likewise a pure
+  guarded insertion around one untouched statement.
+
+No other statement in zend_compile() is touched: the existing
+MICROPHP_DIAG_SMALL_AST_ARENA block, zend_ast_process(), the file/
+oparray context begin/end calls, zend_emit_final_return(), pass_two(),
+and the function's return path are all unchanged.
+
+Verified directly from the diff: every insertion is either a pure
+guarded marker call between unchanged statements, or (for zendparse()
+alone) a guarded restructuring that captures the same call's return
+value before using it in the identical if-condition, with the #else
+branch reproducing the original statement verbatim. No existing
+statement is deleted, reordered, or has its semantics altered. With
+MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS undefined, this file is
+byte-for-byte identical to its pre-patches/052 state.
+
+This is temporary, reversible, off-by-default, allocation-free
+diagnostic instrumentation. Per reviews/188's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/Zend/zend_language_scanner.l
++++ b/Zend/zend_language_scanner.l
+@@ -623,15 +623,47 @@
+ 	CG(ast_arena) = zend_arena_create(1024 * 32);
+ #endif /* MICROPHP_DIAG_SMALL_AST_ARENA */
+ 
++#ifdef MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/188). reviews/188 reported the real hardware transcript
++	 * for Stage 185: the 1 KiB VM stack (patches/051) worked, and
++	 * execution advanced through RINIT into compilation of the
++	 * embedded PHP script -- MP:ZC:AST appeared, proving the 1 KiB AST
++	 * arena (patches/049) was created successfully. The next captured
++	 * event was "malloc 32768 failed to allocate memory", with neither
++	 * MICROPHP_RUNTIME_OK nor the success message appearing. The
++	 * current markers do not distinguish which of zend_compile()'s
++	 * remaining broad steps -- zendparse(), op-array initialization,
++	 * or zend_compile_top_stmt(CG(ast)) (AST-to-bytecode compilation)
++	 * -- requested 32 KiB. This diagnostic adds allocation-free
++	 * boundary markers only, with no memory-size change, to localize
++	 * exactly which interval it falls in. A self-sufficient extern
++	 * declaration is provided here since this flag can be enabled
++	 * independently of MICROPHP_DIAG_SMALL_AST_ARENA, whose own
++	 * declaration above is not visible unless that flag is also set.
++	 * See reviews/188-codex-review-stage-185-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:ZC:PARSE:B");
++	int microphp_diag_zendparse_rv = zendparse();
++	microphp_compact_marker("MP:ZC:PARSE:A");
++	if (!microphp_diag_zendparse_rv) {
++#else
+ 	if (!zendparse()) {
++#endif /* MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS */
+ 		int last_lineno = CG(zend_lineno);
+ 		zend_file_context original_file_context;
+ 		zend_oparray_context original_oparray_context;
+ 		zend_op_array *original_active_op_array = CG(active_op_array);
+ 
++#ifdef MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS
++		microphp_compact_marker("MP:ZC:OPARR:B");
++#endif /* MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS */
+ 		op_array = emalloc(sizeof(zend_op_array));
+ 		init_op_array(op_array, type, INITIAL_OP_ARRAY_SIZE);
+ 		CG(active_op_array) = op_array;
++#ifdef MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS
++		microphp_compact_marker("MP:ZC:OPARR:A");
++#endif /* MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS */
+ 
+ 		/* Use heap to not waste arena memory */
+ 		op_array->fn_flags |= ZEND_ACC_HEAP_RT_CACHE;
+@@ -642,7 +674,13 @@
+ 
+ 		zend_file_context_begin(&original_file_context);
+ 		zend_oparray_context_begin(&original_oparray_context, op_array);
++#ifdef MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS
++		microphp_compact_marker("MP:ZC:STMT:B");
++#endif /* MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS */
+ 		zend_compile_top_stmt(CG(ast));
++#ifdef MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS
++		microphp_compact_marker("MP:ZC:STMT:A");
++#endif /* MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS */
+ 		CG(zend_lineno) = last_lineno;
+ 		zend_emit_final_return(type == ZEND_USER_FUNCTION);
+ 		op_array->line_start = 1;

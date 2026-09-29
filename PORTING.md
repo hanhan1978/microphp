@@ -1530,16 +1530,31 @@
   is accounted for. Stage 185 adds `MICROPHP_DIAG_TINY_VM_STACK`,
   given the same explicit-precedence `#if`/`#elif`/`#else` treatment
   over `MICROPHP_DIAG_SMALL_VM_STACK`: `zend_vm_stack_init_ex(1 *
-  1024)`, reusing the existing `MP:IE:VMSTACK` marker. This is the
-  next, not-yet-observed-on-hardware target — per reviews/184's own
-  instruction, Stage 185 is a build-only implementation stage with no
-  hardware flash. The pre-Core heap picture remains fully reconciled
-  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
-  registration 147,456 bytes; internal extension registration
-  culminating in `standard` 86,016 bytes, now curated). Source
-  execution and a validated device interaction model remain
-  unverified.
-- 51 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+  1024)`, reusing the existing `MP:IE:VMSTACK` marker. Stage 185's
+  hardware run (reviews/186/188) was another milestone: the 1 KiB VM
+  stack worked, and execution advanced through RINIT into compilation
+  of the embedded PHP script — `MP:ZC:AST` appeared, proving the 1 KiB
+  AST arena succeeded. The next captured event was `malloc 32768
+  failed`, but the review explicitly declined to attribute this to the
+  AST arena itself (its success marker was present) and instead
+  identified three remaining broad steps inside `zend_compile()`
+  (`Zend/zend_language_scanner.l`) the existing markers could not
+  distinguish: `zendparse()`, op-array initialization, and
+  `zend_compile_top_stmt(CG(ast))`. Stage 189 adds
+  `MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS`, a marker-only diagnostic
+  (no memory-size change) bracketing all three with six allocation-free
+  compact markers (`MP:ZC:PARSE:B`/`:A`, `MP:ZC:OPARR:B`/`:A`,
+  `MP:ZC:STMT:B`/`:A`), so the next hardware capture can localize
+  exactly which interval requests 32 KiB before any further size
+  reduction is proposed. This is the next, not-yet-observed-on-hardware
+  target — per reviews/188's own instruction, Stage 189 is a
+  build-only implementation stage with no hardware flash. The pre-Core
+  heap picture remains fully reconciled (`zend_startup()` 151,552
+  bytes; PHP-core plus Zend ini-entry registration 147,456 bytes;
+  internal extension registration culminating in `standard` 86,016
+  bytes, now curated). Source execution and a validated device
+  interaction model remain unverified.
+- 52 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1589,8 +1604,9 @@
   `patches/048-lazy-gpcf-auto-globals-diag.patch`,
   `patches/049-small-ast-arena-diag.patch`,
   `patches/050-tiny-compiler-arena-diag.patch`,
-  `patches/051-tiny-vm-stack-diag.patch` (all
-  thirty-three temporary runtime diagnostic instrumentation, intended for
+  `patches/051-tiny-vm-stack-diag.patch`,
+  `patches/052-compile-boundary-markers.patch` (all
+  thirty-four temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
