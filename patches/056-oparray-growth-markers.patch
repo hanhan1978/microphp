@@ -104,9 +104,20 @@ This is temporary, reversible, off-by-default, allocation-free
 diagnostic instrumentation. Per reviews/206's explicit instruction, no
 hardware flash was performed in this implementation stage.
 
+Amended (Stage 213, reviews/212): reviews/208's independent review of
+this same patch found one non-blocking documentation error in the
+in-source comment above the get_next_op() growth branch -- it
+described the erealloc() request size as "CG(context).opcodes_size *
+4", but the code first quadruples CG(context).opcodes_size via the
+existing `CG(context).opcodes_size *= 4;` statement immediately above,
+then requests `CG(context).opcodes_size * sizeof(zend_op)` bytes (the
+prose above this diff already stated this correctly). The comment is
+corrected below to match; this is a comment-only change with no effect
+on preprocessed output under any flag combination.
+
 --- a/Zend/zend_compile.c
 +++ b/Zend/zend_compile.c
-@@ -155,7 +155,33 @@
+@@ -155,7 +155,37 @@
  
  	if (UNEXPECTED(next_op_num >= CG(context).opcodes_size)) {
  		CG(context).opcodes_size *= 4;
@@ -121,10 +132,14 @@ hardware flash was performed in this implementation stage.
 +		 * call) did not appear before "malloc 32768 failed". Therefore
 +		 * zend_emit_op_tmp() did not return. It begins with
 +		 * get_next_op(), which can grow the opcode array through
-+		 * erealloc() when next_op_num >= CG(context).opcodes_size (the
-+		 * requested size being CG(context).opcodes_size * 4, computed
-+		 * just above this block) -- but the hardware trace does not yet
-+		 * prove this growth is the failing allocation. This diagnostic
++		 * erealloc() when next_op_num >= CG(context).opcodes_size,
++		 * which is quadrupled just above this block -- the erealloc()
++		 * itself then requests CG(context).opcodes_size * sizeof(zend_op)
++		 * bytes for that new, already-quadrupled capacity -- but the
++		 * hardware trace does not yet prove this growth is the failing
++		 * allocation (corrected per reviews/208's non-blocking note,
++		 * which flagged an earlier, less precise version of this same
++		 * comment). This diagnostic
 +		 * brackets only the erealloc() call itself, only when this
 +		 * growth branch is actually taken, so a future hardware capture
 +		 * can confirm or rule out this specific allocation before
@@ -140,7 +155,7 @@ hardware flash was performed in this implementation stage.
  	}
  
  	next_op = &(op_array->opcodes[next_op_num]);
-@@ -2390,7 +2416,32 @@
+@@ -2390,7 +2420,32 @@
  
  static zend_op *zend_emit_op_tmp(znode *result, uint8_t opcode, znode *op1, znode *op2) /* {{{ */
  {
@@ -173,7 +188,7 @@ hardware flash was performed in this implementation stage.
  	opline->opcode = opcode;
  
  	if (op1 != NULL) {
-@@ -2400,10 +2451,20 @@
+@@ -2400,10 +2455,20 @@
  	if (op2 != NULL) {
  		SET_NODE(opline->op2, op2);
  	}
