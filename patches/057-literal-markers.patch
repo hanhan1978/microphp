@@ -1,0 +1,225 @@
+Subject: Add reversible allocation-free literal/operand-setup boundary markers
+
+reviews/214 approved Stage 213 (the quiet 30-flag hardware candidate,
+no new php-src patch) for hardware testing. reviews/217 reported the
+real hardware transcripts (reviews/215, an incomplete first capture
+that stopped mid-marker, and reviews/216, the complete repeat
+capture): MP:CC:TRUE:A, MP:EOT:B, and MP:EOT:GETOP:A all appeared,
+then "malloc 32768 failed to allocate memory" and panic.
+MP:EOT:OPERANDS:A, MP:EOT:A, MP:CC:TRUEOP:A, and MICROPHP_RUNTIME_OK
+did not appear. MP:GNO:GROW:B also did not appear, ruling out
+opcode-array growth in get_next_op() for this run; the stronger
+evidence is that MP:EOT:GETOP:A did appear, so get_next_op() itself
+returned before the failure.
+
+Source inspection in the review found the remaining statements in
+zend_emit_op_tmp() before MP:EOT:OPERANDS:A are opline->opcode =
+opcode (cannot allocate), SET_NODE(opline->op1, op1), and
+SET_NODE(opline->op2, op2) when op2 is non-NULL. The true-arm
+zend_emit_op_tmp(result, ZEND_QM_ASSIGN, &true_node, NULL) call this
+project's ternary makes supplies &true_node for op1 and NULL for op2,
+so operand 1 setup is the likely allocation path: the SET_NODE macro
+calls zend_add_literal(&(src)->u.constant) when op1->op_type ==
+IS_CONST, which can grow the literal array via erealloc() (in steps of
+16, ultimately requesting CG(context).literals_size * sizeof(zval)
+bytes) and then calls zend_insert_literal(), which calls
+zval_make_interned_string() for a string zval. The embedded script's
+true-arm literal is a string, so this is plausible -- but reviews/217
+explicitly found this not yet proven: the "malloc 32768" message can
+reflect a lower-level allocator chunk rather than the exact
+literal-array request.
+
+reviews/217 directed adding one off-by-default, allocation-free
+diagnostic flag, MICROPHP_DIAG_LITERAL_MARKERS, without changing
+SET_NODE, its invocation, or literal-array/string-interning policy:
+markers immediately before and after the SET_NODE(opline->op1, op1)
+call in zend_emit_op_tmp() (scoped to opcode == ZEND_QM_ASSIGN,
+matching patches/056's existing style), recording whether
+op1->op_type == IS_CONST via a distinct fixed marker; markers around
+zend_add_literal()'s conditional erealloc() call, only when its growth
+branch is taken; markers around the zend_insert_literal() call inside
+zend_add_literal(); and markers around zval_make_interned_string()
+inside zend_insert_literal(), only when its IS_STRING branch is taken.
+All calls reuse the existing microphp_compact_marker() facility and
+add no formatted or heap-allocating logging.
+
+Added, each function with its own self-contained extern declaration
+(separate scopes):
+
+- Zend/zend_compile.c's zend_emit_op_tmp(): inside the existing
+  `if (op1 != NULL) { SET_NODE(opline->op1, op1); }` block, guarded
+  markers "MP:EOT:OP1:B" immediately before the existing SET_NODE
+  call, one of "MP:EOT:OP1:CONST" or "MP:EOT:OP1:OTHER" (selected by
+  reading op1->op_type, without modifying it) immediately after that,
+  and "MP:EOT:OP1:A" immediately after the existing SET_NODE call
+  returns. All three guarded by `opcode == ZEND_QM_ASSIGN`. The
+  existing SET_NODE(opline->op1, op1) statement itself, and everything
+  else in this function (including patches/056's own
+  MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS-guarded markers), is unchanged.
+- Zend/zend_compile.c's zend_add_literal(): inside the existing
+  literal-array growth branch, the existing
+  `op_array->literals = (zval*)erealloc(...)` statement is wrapped in
+  #ifdef MICROPHP_DIAG_LITERAL_MARKERS / #else / #endif -- under the
+  diagnostic, "MP:AL:GROW:B", the unchanged erealloc() call, then
+  "MP:AL:GROW:A"; under #else, the original call is byte-for-byte
+  unchanged. The existing `zend_insert_literal(op_array, zv, i);` call
+  is wrapped the same way with "MP:AL:INS:B"/"MP:AL:INS:A" around it,
+  with its own second extern declaration (this call site is outside
+  the growth branch's own block scope, so the growth branch's
+  declaration is not visible here). The size-growth loop (`while (i >=
+  CG(context).literals_size) { CG(context).literals_size += 16; }`)
+  and the function's return value are untouched.
+- Zend/zend_compile.c's zend_insert_literal(): the existing
+  `zval_make_interned_string(zv);` call, inside its existing
+  `if (Z_TYPE_P(zv) == IS_STRING)` branch, is wrapped the same way with
+  "MP:IL:STR:B"/"MP:IL:STR:A" around it; under #else, the original call
+  is byte-for-byte unchanged. The following ZVAL_COPY_VALUE()/
+  Z_EXTRA_P() statements, outside that branch, are untouched.
+
+No other statement in any of the three functions is touched. Neither
+SET_NODE, literal-array growth policy, string interning, the compiler
+arena, VM stack, AST arena, object store, symbol table, the embedded
+script, module set, heap boundary, nor linker layout is modified.
+
+Verified directly from the diff: every insertion is a pure guarded
+marker call, or a guarded wrap of one pre-existing statement preserved
+verbatim in #else, between unchanged statements; no existing statement
+is deleted, reordered, or has its semantics altered; no existing
+condition is changed. With MICROPHP_DIAG_LITERAL_MARKERS undefined,
+this file is byte-for-byte identical to its pre-patches/057 state,
+irrespective of any other diagnostic flag.
+
+This is temporary, reversible, off-by-default, allocation-free
+diagnostic instrumentation. Per reviews/217's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+One implementation error was caught and corrected during this stage:
+an initial version of this patch declared
+`microphp_compact_marker()` only once, inside
+`zend_add_literal()`'s literal-array growth branch, and reused that
+same declaration for the later, separately-scoped
+`MP:AL:INS:B`/`MP:AL:INS:A` markers outside that branch's `{}` --
+which is a different block scope in C, so the declaration was not
+visible there. This produced a real compile error
+(`incompatible implicit declaration of function 'microphp_compact_marker'`)
+during this stage's own build, not merely a style nit; it was caught
+by the failing `make` invocation, not by inspection, and fixed by
+giving that second call site its own, independent extern declaration,
+as reflected in the diff below.
+
+--- a/Zend/zend_compile.c
++++ b/Zend/zend_compile.c
+@@ -670,7 +670,27 @@
+ {
+ 	zval *lit = CT_CONSTANT_EX(op_array, literal_position);
+ 	if (Z_TYPE_P(zv) == IS_STRING) {
++#ifdef MICROPHP_DIAG_LITERAL_MARKERS
++		/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++		 * (reviews/217). See zend_emit_op_tmp()'s comment further down
++		 * this file and reviews/217-codex-review-stage-213-hardware.md
++		 * for the full rationale: zend_add_literal() calls this
++		 * function, which calls zval_make_interned_string() only for a
++		 * string zval -- the embedded script's true-arm literal is a
++		 * string. This diagnostic brackets only that call, only when
++		 * this branch is taken, so a future hardware capture can
++		 * confirm or rule out string interning as the failing
++		 * allocation, separately from literal-array growth
++		 * (instrumented in zend_add_literal() below). A self-sufficient
++		 * extern declaration is provided here since this is a separate
++		 * translation scope from zend_emit_op_tmp()'s own declaration. */
++extern void microphp_compact_marker(const char *marker);
++		microphp_compact_marker("MP:IL:STR:B");
++		zval_make_interned_string(zv);
++		microphp_compact_marker("MP:IL:STR:A");
++#else
+ 		zval_make_interned_string(zv);
++#endif /* MICROPHP_DIAG_LITERAL_MARKERS */
+ 	}
+ 	ZVAL_COPY_VALUE(lit, zv);
+ 	Z_EXTRA_P(lit) = 0;
+@@ -689,9 +709,36 @@
+ 		while (i >= CG(context).literals_size) {
+ 			CG(context).literals_size += 16; /* FIXME */
+ 		}
++#ifdef MICROPHP_DIAG_LITERAL_MARKERS
++		/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++		 * (reviews/217). See zend_emit_op_tmp()'s comment further down
++		 * this file and reviews/217-codex-review-stage-213-hardware.md
++		 * for the full rationale. This erealloc() requests
++		 * CG(context).literals_size * sizeof(zval) bytes, after the
++		 * loop above has already increased literals_size in steps of
++		 * 16 until it exceeds the new literal index i -- this
++		 * diagnostic does not attribute the observed 32,768-byte
++		 * hardware failure to this call unless a future capture shows
++		 * MP:AL:GROW:B without a following MP:AL:GROW:A. A
++		 * self-sufficient extern declaration is provided here since
++		 * this is a separate translation scope from
++		 * zend_emit_op_tmp()'s own declaration. */
++extern void microphp_compact_marker(const char *marker);
++		microphp_compact_marker("MP:AL:GROW:B");
+ 		op_array->literals = (zval*)erealloc(op_array->literals, CG(context).literals_size * sizeof(zval));
++		microphp_compact_marker("MP:AL:GROW:A");
++#else
++		op_array->literals = (zval*)erealloc(op_array->literals, CG(context).literals_size * sizeof(zval));
++#endif /* MICROPHP_DIAG_LITERAL_MARKERS */
+ 	}
++#ifdef MICROPHP_DIAG_LITERAL_MARKERS
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:AL:INS:B");
+ 	zend_insert_literal(op_array, zv, i);
++	microphp_compact_marker("MP:AL:INS:A");
++#else
++	zend_insert_literal(op_array, zv, i);
++#endif /* MICROPHP_DIAG_LITERAL_MARKERS */
+ 	return i;
+ }
+ /* }}} */
+@@ -2449,7 +2496,48 @@
+ 	opline->opcode = opcode;
+ 
+ 	if (op1 != NULL) {
++#ifdef MICROPHP_DIAG_LITERAL_MARKERS
++		/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++		 * (reviews/217). reviews/217 reported the real hardware
++		 * transcript for Stage 213 (repeat capture): MP:EOT:GETOP:A
++		 * appeared -- get_next_op() returned -- but "malloc 32768
++		 * failed" occurred before MP:EOT:OPERANDS:A, MP:EOT:A, and
++		 * MP:CC:TRUEOP:A; MP:GNO:GROW:B did not appear, ruling out
++		 * opcode-array growth for this run. The remaining statements
++		 * before MP:EOT:OPERANDS:A are opline->opcode = opcode (cannot
++		 * allocate), SET_NODE(opline->op1, op1), and
++		 * SET_NODE(opline->op2, op2) when op2 is non-NULL. This call
++		 * (from zend_compile_conditional()'s true-arm QM_ASSIGN
++		 * emission) supplies &true_node for op1 and NULL for op2, so
++		 * operand 1 setup is the likely path: SET_NODE calls
++		 * zend_add_literal(&(src)->u.constant) when op1->op_type ==
++		 * IS_CONST, which can grow the literal array via erealloc()
++		 * (in steps of 16, requesting
++		 * CG(context).literals_size * sizeof(zval)) and then calls
++		 * zend_insert_literal(), which calls
++		 * zval_make_interned_string() for a string zval -- the
++		 * embedded script's true arm is a string literal, so this is
++		 * plausible but not yet proven; the "malloc 32768" message can
++		 * reflect a lower-level allocator chunk rather than the exact
++		 * literal-array request. This diagnostic does not change
++		 * SET_NODE, its invocation, or literal-array policy; it only
++		 * brackets this one call site (scoped to opcode ==
++		 * ZEND_QM_ASSIGN, matching patches/056's existing style) and
++		 * records whether op1->op_type == IS_CONST, without allocating
++		 * or formatting anything. See
++		 * reviews/217-codex-review-stage-213-hardware.md. */
++extern void microphp_compact_marker(const char *marker);
++		if (opcode == ZEND_QM_ASSIGN) {
++			microphp_compact_marker("MP:EOT:OP1:B");
++			microphp_compact_marker(op1->op_type == IS_CONST ? "MP:EOT:OP1:CONST" : "MP:EOT:OP1:OTHER");
++		}
++#endif /* MICROPHP_DIAG_LITERAL_MARKERS */
+ 		SET_NODE(opline->op1, op1);
++#ifdef MICROPHP_DIAG_LITERAL_MARKERS
++		if (opcode == ZEND_QM_ASSIGN) {
++			microphp_compact_marker("MP:EOT:OP1:A");
++		}
++#endif /* MICROPHP_DIAG_LITERAL_MARKERS */
+ 	}
+ 
+ 	if (op2 != NULL) {

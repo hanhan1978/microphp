@@ -1607,16 +1607,46 @@
   after operand assignment, and `MP:EOT:A` before return) so the next
   hardware capture can confirm or rule out the opcode-array growth
   specifically, and otherwise localize the failure within this
-  function's remaining steps. This is the next,
-  not-yet-observed-on-hardware target — per reviews/206's own
-  instruction, Stage 207 is a build-only implementation stage with no
-  hardware flash. The pre-Core heap picture remains fully reconciled
-  (`zend_startup()` 151,552 bytes; PHP-core plus Zend ini-entry
-  registration 147,456 bytes; internal extension registration
-  culminating in `standard` 86,016 bytes, now curated). Source
-  execution and a validated device interaction model remain
+  function's remaining steps. Stage 207's own hardware run
+  (reviews/208/212) hit a transport problem rather than a decisive
+  result: three DTR-enabled captures all stopped around 22.2 KiB,
+  before any allocation-failure message or the later `MP:EOT:*`
+  markers — one capture's 108 verbose `HEAP[...]` lines alone occupied
+  20,186 of 22,188 bytes, a plausible cause of losing the final serial
+  bytes. Stage 213 (no new patch) responded with a quiet
+  thirty-flag hardware candidate, removing only the two output-only
+  `MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS` and
+  `MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS` flags (reported
+  incidental loss of the `MP:ZA:IC:B`/`MP:ZA:IC:A` compact markers,
+  nested inside the latter flag's own `#ifdef`) while keeping every
+  allocation size and all six Stage 207 markers. Its hardware run
+  (reviews/214/217, again needing a repeat capture) succeeded in
+  reaching further: `MP:EOT:GETOP:A` appeared — `get_next_op()`
+  returned — and `MP:GNO:GROW:B` did not, ruling out opcode-array
+  growth, but `malloc 32768 failed` before `MP:EOT:OPERANDS:A`. Source
+  inspection found the true-arm `SET_NODE(opline->op1, op1)` call
+  (operand 1 being the string literal `&true_node`) is the remaining
+  candidate: `SET_NODE` calls `zend_add_literal()` for a constant
+  operand, which can grow the literal array via `erealloc()` and then
+  calls `zend_insert_literal()`, which calls
+  `zval_make_interned_string()` for a string zval — plausible but not
+  proven. Stage 218 adds `MICROPHP_DIAG_LITERAL_MARKERS`: markers
+  around that `SET_NODE` call recording whether `op1->op_type ==
+  IS_CONST`, around `zend_add_literal()`'s conditional `erealloc()`
+  and its `zend_insert_literal()` call, and around
+  `zend_insert_literal()`'s `zval_make_interned_string()` call, only
+  when its string branch is taken. This is the next,
+  not-yet-observed-on-hardware target — per reviews/217's own
+  instruction, Stage 218 is a build-only implementation stage with no
+  hardware flash (the hardware candidate this stage's report
+  documents keeps Stage 213's quiet thirty-flag profile, plus this one
+  new flag, for thirty-one total). The pre-Core heap picture remains
+  fully reconciled (`zend_startup()` 151,552 bytes; PHP-core plus Zend
+  ini-entry registration 147,456 bytes; internal extension
+  registration culminating in `standard` 86,016 bytes, now curated).
+  Source execution and a validated device interaction model remain
   unverified.
-- 56 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 57 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1671,8 +1701,9 @@
   `patches/053-stmt-compile-markers.patch`,
   `patches/054-expr-compile-markers.patch`,
   `patches/055-conditional-step-markers.patch`,
-  `patches/056-oparray-growth-markers.patch` (all
-  thirty-eight temporary runtime diagnostic instrumentation, intended for
+  `patches/056-oparray-growth-markers.patch`,
+  `patches/057-literal-markers.patch` (all
+  thirty-nine temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
