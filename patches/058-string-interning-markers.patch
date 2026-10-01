@@ -1,0 +1,194 @@
+Subject: Add reversible allocation-free string-interning boundary markers
+
+reviews/221 accepted Stage 218's hardware evidence
+(reviews/220-stage-218-raw-serial.log, complete, 15,847 bytes/141
+lines): MP:EOT:GETOP:A, MP:EOT:OP1:B, MP:EOT:OP1:CONST, MP:AL:INS:B,
+and MP:IL:STR:B all appeared, then "malloc 32768 failed to allocate
+memory" and panic. MP:IL:STR:A, MP:AL:INS:A, MP:EOT:OP1:A, and
+MICROPHP_RUNTIME_OK did not appear. An earlier MP:AL:GROW:B/:A pair
+completed while compiling the condition, and no MP:AL:GROW:B occurs in
+the failing true-arm insertion, so literal-array growth is ruled out
+for this run. The constant branch of SET_NODE is proven
+(MP:EOT:OP1:CONST), as is entry into zval_make_interned_string()
+(MP:IL:STR:B); the failure lies somewhere inside that call, before it
+returns.
+
+Source inspection in the review found zval_make_interned_string()
+calls the zend_new_interned_string handler, which for a request
+context is zend_new_interned_string_request() in Zend/zend_string.c.
+That function checks the permanent and request intern tables, may
+copy a multiply-referenced string via zend_init_string_for_interning(),
+then calls zend_add_interned_string(), which calls
+zend_hash_add_new(). The request intern table (CG(interned_strings))
+is initialized with capacity 1024 via zend_hash_init() and allocated
+lazily, making first-insertion hash allocation a plausible
+explanation -- reviews/221 is explicit that this is a hypothesis, not
+yet an observed allocation site, since the 32 KiB message may reflect
+a lower-level allocator chunk rather than the exact hash-table
+request.
+
+reviews/221 directed adding one off-by-default, allocation-free
+diagnostic flag, MICROPHP_DIAG_STRING_INTERNING_MARKERS, without
+changing string interning semantics, the hash implementation, or the
+request intern table's capacity: markers at entry to
+zend_new_interned_string_request(); immediately after the
+permanent-table lookup and immediately after the request-table lookup,
+each with a distinct fixed marker depending on whether the lookup
+returned an existing string (preserving both lookups' existing order
+and early-return behavior unchanged); around the conditional
+zend_init_string_for_interning() copy, only when GC_REFCOUNT(str) > 1;
+and immediately before/after the zend_add_interned_string() call. In
+zend_add_interned_string() itself, markers bracket the
+zend_hash_add_new() call. All calls reuse the existing
+microphp_compact_marker() facility and add no formatted or
+heap-allocating logging.
+
+Added, each call site with its own self-contained extern declaration
+(matching this project's established per-call-site style; some are
+wrapped in a bare `{ }` block purely to give the declaration and its
+marker call their own scope without touching surrounding code):
+
+- Zend/zend_string.c's zend_add_interned_string(): the existing
+  `zend_hash_add_new(interned_strings, str, &val);` call is wrapped in
+  #ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS / #else / #endif --
+  under the diagnostic, "MP:AIS:HASH:B", the unchanged call, then
+  "MP:AIS:HASH:A"; under #else, the original call is byte-for-byte
+  unchanged. This function is reused by both the permanent and request
+  interning paths (and by zend_string_init_interned_permanent()); the
+  markers apply identically to all three callers, which is consistent
+  with reviews/221's instruction to bracket this one call site.
+- Zend/zend_string.c's zend_new_interned_string_request(): a
+  "MP:NSR:B" marker immediately after the existing
+  `if (ZSTR_IS_INTERNED(str)) { return str; }` early return (i.e. only
+  once this function is actually continuing past that check); a
+  marker ("MP:NSR:PERM:HIT" or "MP:NSR:PERM:MISS") immediately after
+  the existing permanent-table `zend_interned_string_ht_lookup()`
+  call, before its unchanged `if (ret) { ...; return ret; }`; a
+  marker ("MP:NSR:REQ:HIT" or "MP:NSR:REQ:MISS") immediately after the
+  existing request-table lookup, before its unchanged
+  `if (ret) { ...; return ret; }`; "MP:NSR:COPY:B"/"MP:NSR:COPY:A"
+  around the existing `str = zend_init_string_for_interning(str,
+  false);` call, only inside the existing
+  `if (GC_REFCOUNT(str) > 1)` branch (under #else, the original call
+  is byte-for-byte unchanged); and "MP:NSR:ADD:B"/"MP:NSR:ADD:A"
+  around the existing `ret = zend_add_interned_string(str,
+  &CG(interned_strings), 0);` call (under #else, the original call is
+  byte-for-byte unchanged). No lookup, copy, or insertion call is
+  reordered, removed, or has its arguments or return value altered;
+  the ZEND_RC_DEBUG-guarded assertion block between the request-table
+  lookup and the copy branch is untouched.
+
+No other statement in either function is touched. Neither string
+interning semantics, the hash implementation, the request intern
+table's capacity or allocation timing, literal-array growth, SET_NODE,
+the compiler arena, VM stack, AST arena, object store, symbol table,
+the embedded script, module set, heap boundary, nor linker layout is
+modified.
+
+Verified directly from the diff: every insertion is a pure guarded
+marker call, or a guarded wrap of one pre-existing statement preserved
+verbatim in #else, between unchanged statements; no existing statement
+is deleted, reordered, or has its semantics altered; no existing
+condition is changed. With MICROPHP_DIAG_STRING_INTERNING_MARKERS
+undefined, this file is byte-for-byte identical to its pre-patches/058
+state, irrespective of any other diagnostic flag.
+
+This is temporary, reversible, off-by-default, allocation-free
+diagnostic instrumentation. Per reviews/221's explicit instruction, no
+hardware flash was performed in this implementation stage.
+
+--- a/Zend/zend_string.c
++++ b/Zend/zend_string.c
+@@ -179,7 +179,22 @@
+ 
+ 	ZVAL_INTERNED_STR(&val, str);
+ 
++#ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/221). Brackets the zend_hash_add_new() call that
++	 * inserts the newly interned string into interned_strings (either
++	 * the permanent table or CG(interned_strings), depending on the
++	 * caller). A hardware capture showing MP:AIS:HASH:B without a
++	 * following MP:AIS:HASH:A would identify this hash insertion --
++	 * not the broader interning machinery around it -- as the failing
++	 * allocation. */
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:AIS:HASH:B");
+ 	zend_hash_add_new(interned_strings, str, &val);
++	microphp_compact_marker("MP:AIS:HASH:A");
++#else
++	zend_hash_add_new(interned_strings, str, &val);
++#endif /* MICROPHP_DIAG_STRING_INTERNING_MARKERS */
+ 
+ 	return str;
+ }
+@@ -232,16 +247,40 @@
+ 		return str;
+ 	}
+ 
++#ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS
++	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
++	 * (reviews/221). See zend_add_interned_string()'s comment above
++	 * and reviews/221-codex-review-stage-218-hardware.md for the full
++	 * rationale. Each extern declaration here is self-contained,
++	 * matching this project's established per-call-site style. */
++{
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:NSR:B");
++}
++#endif /* MICROPHP_DIAG_STRING_INTERNING_MARKERS */
++
+ 	zend_string_hash_val(str);
+ 
+ 	/* Check for permanent strings, the table is readonly at this point. */
+ 	ret = zend_interned_string_ht_lookup(str, &interned_strings_permanent);
++#ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS
++{
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker(ret ? "MP:NSR:PERM:HIT" : "MP:NSR:PERM:MISS");
++}
++#endif /* MICROPHP_DIAG_STRING_INTERNING_MARKERS */
+ 	if (ret) {
+ 		zend_string_release(str);
+ 		return ret;
+ 	}
+ 
+ 	ret = zend_interned_string_ht_lookup(str, &CG(interned_strings));
++#ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS
++{
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker(ret ? "MP:NSR:REQ:HIT" : "MP:NSR:REQ:MISS");
++}
++#endif /* MICROPHP_DIAG_STRING_INTERNING_MARKERS */
+ 	if (ret) {
+ 		zend_string_release(str);
+ 		return ret;
+@@ -256,10 +295,28 @@
+ 	}
+ #endif
+ 	if (GC_REFCOUNT(str) > 1) {
++#ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS
++		{
++extern void microphp_compact_marker(const char *marker);
++		microphp_compact_marker("MP:NSR:COPY:B");
++		str = zend_init_string_for_interning(str, false);
++		microphp_compact_marker("MP:NSR:COPY:A");
++		}
++#else
+ 		str = zend_init_string_for_interning(str, false);
++#endif /* MICROPHP_DIAG_STRING_INTERNING_MARKERS */
+ 	}
+ 
++#ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS
++	{
++extern void microphp_compact_marker(const char *marker);
++	microphp_compact_marker("MP:NSR:ADD:B");
++	ret = zend_add_interned_string(str, &CG(interned_strings), 0);
++	microphp_compact_marker("MP:NSR:ADD:A");
++	}
++#else
+ 	ret = zend_add_interned_string(str, &CG(interned_strings), 0);
++#endif /* MICROPHP_DIAG_STRING_INTERNING_MARKERS */
+ 
+ 	return ret;
+ }

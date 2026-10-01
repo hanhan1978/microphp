@@ -1645,8 +1645,38 @@
   ini-entry registration 147,456 bytes; internal extension
   registration culminating in `standard` 86,016 bytes, now curated).
   Source execution and a validated device interaction model remain
+  unverified. Stage 218's own hardware run
+  (reviews/220/221, a complete 15,847-byte capture) was accepted:
+  `MP:EOT:GETOP:A`, `MP:EOT:OP1:B`, `MP:EOT:OP1:CONST`, `MP:AL:INS:B`,
+  and `MP:IL:STR:B` all appeared, then the same `malloc 32768 failed`
+  panic, with no earlier `MP:AL:GROW:B` in the failing insertion —
+  ruling literal-array growth out for this run and narrowing the
+  failure to somewhere inside `zval_make_interned_string()`, entered
+  but not returned. Source inspection found that function's request
+  path, `zend_new_interned_string_request()` in `Zend/zend_string.c`,
+  checks the permanent and request intern tables, may copy a
+  multiply-referenced string, then calls `zend_add_interned_string()`,
+  which calls `zend_hash_add_new()`; the request intern table's
+  lazily-allocated, 1024-entry initial capacity is a plausible but
+  unproven explanation. Stage 222 adds
+  `MICROPHP_DIAG_STRING_INTERNING_MARKERS`: an entry marker and
+  hit/miss markers for both intern-table lookups in
+  `zend_new_interned_string_request()` (preserving both lookups'
+  existing order and early-return behavior), markers around its
+  conditional string-copy branch and around its
+  `zend_add_interned_string()` call, and markers bracketing
+  `zend_add_interned_string()`'s own `zend_hash_add_new()` call. This
+  is the next, not-yet-observed-on-hardware target — per reviews/221's
+  own instruction, Stage 222 is a build-only implementation stage with
+  no hardware flash (the hardware candidate this stage's report
+  documents keeps Stage 218's quiet thirty-one-flag profile, plus this
+  one new flag, for thirty-two total). The pre-Core heap picture
+  remains fully reconciled (`zend_startup()` 151,552 bytes; PHP-core
+  plus Zend ini-entry registration 147,456 bytes; internal extension
+  registration culminating in `standard` 86,016 bytes, now curated).
+  Source execution and a validated device interaction model remain
   unverified.
-- 57 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 58 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1702,8 +1732,9 @@
   `patches/054-expr-compile-markers.patch`,
   `patches/055-conditional-step-markers.patch`,
   `patches/056-oparray-growth-markers.patch`,
-  `patches/057-literal-markers.patch` (all
-  thirty-nine temporary runtime diagnostic instrumentation, intended for
+  `patches/057-literal-markers.patch`,
+  `patches/058-string-interning-markers.patch` (all
+  forty temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to
