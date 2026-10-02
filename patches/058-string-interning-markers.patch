@@ -49,14 +49,22 @@ wrapped in a bare `{ }` block purely to give the declaration and its
 marker call their own scope without touching surrounding code):
 
 - Zend/zend_string.c's zend_add_interned_string(): the existing
-  `zend_hash_add_new(interned_strings, str, &val);` call is wrapped in
-  #ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS / #else / #endif --
-  under the diagnostic, "MP:AIS:HASH:B", the unchanged call, then
-  "MP:AIS:HASH:A"; under #else, the original call is byte-for-byte
-  unchanged. This function is reused by both the permanent and request
-  interning paths (and by zend_string_init_interned_permanent()); the
-  markers apply identically to all three callers, which is consistent
-  with reviews/221's instruction to bracket this one call site.
+  `zend_hash_add_new(interned_strings, str, &val);` call itself stays
+  unconditional, unchanged, and in its original position, wrapped in
+  #ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS / #else / #endif only
+  so the two marker calls around it can be guarded; under the
+  diagnostic, "MP:AIS:HASH:B" fires only `if (flags == 0)`, then the
+  unchanged call, then "MP:AIS:HASH:A" fires only `if (flags == 0)`;
+  under #else, the original call is byte-for-byte unchanged. This
+  function is shared by both the permanent table (callers pass
+  `flags == IS_STR_PERMANENT`: zend_new_interned_string_permanent()
+  and the permanent branch of zend_string_init_interned_permanent())
+  and the request table (callers pass `flags == 0`:
+  zend_new_interned_string_request() and the request branch of
+  zend_string_init_interned_request()), confirmed against every
+  caller in the pinned source; guarding on `flags == 0` restricts the
+  markers to the request path only, while leaving the hash insertion
+  itself identical for both paths.
 - Zend/zend_string.c's zend_new_interned_string_request(): a
   "MP:NSR:B" marker immediately after the existing
   `if (ZSTR_IS_INTERNED(str)) { return str; }` early return (i.e. only
@@ -97,32 +105,70 @@ This is temporary, reversible, off-by-default, allocation-free
 diagnostic instrumentation. Per reviews/221's explicit instruction, no
 hardware flash was performed in this implementation stage.
 
+One implementation error was caught and corrected during this stage,
+by reviews/223's own review rather than by this project's build: the
+original version of this patch emitted MP:AIS:HASH:B/A unconditionally
+inside zend_add_interned_string(), without noticing that this shared
+helper also runs during zend_interned_strings_init()'s permanent
+startup population -- the empty string, all 256 one-byte strings, and
+known strings -- producing 500+ extra MP:AIS lines before any request
+begins, before this patch was ever flashed. This risked exactly the
+USB capture truncation reviews/212/213 had already hit once, and would
+have obscured rather than clarified the failing operation. Fixed, per
+reviews/223's direction, by guarding only the two marker calls (not
+the zend_hash_add_new() call itself, which remains unconditional and
+in its original position) on `flags == 0` -- the condition that, per
+a full read of every zend_add_interned_string() caller in the pinned
+source (zend_new_interned_string_permanent(),
+zend_new_interned_string_request(),
+zend_string_init_interned_permanent(), and
+zend_string_init_interned_request()), distinguishes the request path
+from the permanent path. Confirmed by build-time verification below
+that MP:AIS:HASH:B/A no longer appear anywhere in the ELF's string
+table from permanent-table startup activity alone -- the markers now
+depend on a runtime condition rather than always firing, so their
+mere presence in the binary's string table does not by itself prove
+this; this is instead confirmed by inspecting every call site's
+`flags` argument directly in the diff and source, as described above.
+
 --- a/Zend/zend_string.c
 +++ b/Zend/zend_string.c
-@@ -179,7 +179,22 @@
+@@ -179,7 +179,34 @@
  
  	ZVAL_INTERNED_STR(&val, str);
  
 +#ifdef MICROPHP_DIAG_STRING_INTERNING_MARKERS
 +	/* MicroPHP: temporary, off-by-default, allocation-free diagnostic
-+	 * (reviews/221). Brackets the zend_hash_add_new() call that
-+	 * inserts the newly interned string into interned_strings (either
-+	 * the permanent table or CG(interned_strings), depending on the
-+	 * caller). A hardware capture showing MP:AIS:HASH:B without a
-+	 * following MP:AIS:HASH:A would identify this hash insertion --
-+	 * not the broader interning machinery around it -- as the failing
-+	 * allocation. */
++	 * (reviews/221, corrected per reviews/223). zend_add_interned_string()
++	 * is shared by both the permanent table (callers pass
++	 * flags == IS_STR_PERMANENT, reached during
++	 * zend_interned_strings_init()'s startup population of the empty
++	 * string, all 256 one-byte strings, and known strings -- hundreds
++	 * of calls before any request begins) and the request table
++	 * (callers pass flags == 0, from zend_new_interned_string_request()
++	 * and zend_string_init_interned_request()). reviews/223 found the
++	 * original unconditional markers fired during permanent startup
++	 * too, adding 500+ serial lines before the request under
++	 * investigation even begins, risking exactly the kind of USB
++	 * capture truncation reviews/212/213 already hit once. Guarding
++	 * the markers (not the zend_hash_add_new() call itself, which
++	 * stays unconditional and in its original position) on
++	 * flags == 0 restricts them to the request path only. */
 +extern void microphp_compact_marker(const char *marker);
-+	microphp_compact_marker("MP:AIS:HASH:B");
- 	zend_hash_add_new(interned_strings, str, &val);
-+	microphp_compact_marker("MP:AIS:HASH:A");
-+#else
++	if (flags == 0) {
++		microphp_compact_marker("MP:AIS:HASH:B");
++	}
 +	zend_hash_add_new(interned_strings, str, &val);
++	if (flags == 0) {
++		microphp_compact_marker("MP:AIS:HASH:A");
++	}
++#else
+ 	zend_hash_add_new(interned_strings, str, &val);
 +#endif /* MICROPHP_DIAG_STRING_INTERNING_MARKERS */
  
  	return str;
  }
-@@ -232,16 +247,40 @@
+@@ -232,16 +259,40 @@
  		return str;
  	}
  
@@ -163,7 +209,7 @@ hardware flash was performed in this implementation stage.
  	if (ret) {
  		zend_string_release(str);
  		return ret;
-@@ -256,10 +295,28 @@
+@@ -256,10 +307,28 @@
  	}
  #endif
  	if (GC_REFCOUNT(str) > 1) {
@@ -171,11 +217,11 @@ hardware flash was performed in this implementation stage.
 +		{
 +extern void microphp_compact_marker(const char *marker);
 +		microphp_compact_marker("MP:NSR:COPY:B");
-+		str = zend_init_string_for_interning(str, false);
+ 		str = zend_init_string_for_interning(str, false);
 +		microphp_compact_marker("MP:NSR:COPY:A");
 +		}
 +#else
- 		str = zend_init_string_for_interning(str, false);
++		str = zend_init_string_for_interning(str, false);
 +#endif /* MICROPHP_DIAG_STRING_INTERNING_MARKERS */
  	}
  
