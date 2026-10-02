@@ -1675,8 +1675,43 @@
   plus Zend ini-entry registration 147,456 bytes; internal extension
   registration culminating in `standard` 86,016 bytes, now curated).
   Source execution and a validated device interaction model remain
+  unverified. reviews/223 requested a correction before hardware
+  testing: `zend_add_interned_string()` is shared with the permanent
+  intern table (callers pass `flags == IS_STR_PERMANENT`), so Stage
+  222's original unconditional `MP:AIS:HASH:B`/`:A` markers also fired
+  500+ times during permanent-table startup, before any request
+  begins — risking the same USB truncation reviews/212/213 had
+  already hit once. The fix guarded only the two marker calls on
+  `flags == 0` (confirmed against every caller in the pinned source),
+  leaving `zend_hash_add_new()` itself unconditional and unmoved. That
+  corrected candidate's hardware run (reviews/225/226, a complete
+  16,017-byte capture) was accepted: `MP:AIS:HASH:B` now appeared only
+  once, confirming the correction worked, then `MP:NSR:ADD:B`,
+  `MP:AIS:HASH:B`, and the same `malloc 32768 failed` panic — with
+  both intern-table lookups missing and the optional string copy
+  completing, narrowing the failure specifically to
+  `zend_hash_add_new()`'s request-table insertion. Source inspection
+  traced this to `zend_init_interned_strings_ht()`: the request table
+  (`CG(interned_strings)`) is initialized with a 1024-entry initial
+  capacity, allocated lazily on first insertion — plausible but not
+  precisely accounted for, since the `malloc 32768` message may
+  reflect a lower-level allocator chunk. Stage 227 adds
+  `MICROPHP_DIAG_SMALL_REQUEST_INTERN_TABLE`: this project's first
+  reduction (not just a marker) for this allocation, lowering only the
+  request table's *initial* capacity from 1024 to 16 entries (the
+  permanent table stays at 1024; the HashTable can still grow later
+  via Zend's normal growth policy). This is the next,
+  not-yet-observed-on-hardware target — per reviews/226's own
+  instruction, Stage 227 is a build-only implementation stage with no
+  hardware flash (the hardware candidate this stage's report documents
+  keeps the quiet thirty-two-flag profile, plus this one new flag, for
+  thirty-three total). The pre-Core heap picture remains fully
+  reconciled (`zend_startup()` 151,552 bytes; PHP-core plus Zend
+  ini-entry registration 147,456 bytes; internal extension
+  registration culminating in `standard` 86,016 bytes, now curated).
+  Source execution and a validated device interaction model remain
   unverified.
-- 58 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
+- 59 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,
   `patches/004-disable-network-core.patch`,
@@ -1733,8 +1768,9 @@
   `patches/055-conditional-step-markers.patch`,
   `patches/056-oparray-growth-markers.patch`,
   `patches/057-literal-markers.patch`,
-  `patches/058-string-interning-markers.patch` (all
-  forty temporary runtime diagnostic instrumentation, intended for
+  `patches/058-string-interning-markers.patch`,
+  `patches/059-small-request-intern-table.patch` (all
+  forty-one temporary runtime diagnostic instrumentation, intended for
   removal once startup is validated), plus a permanent-but-diagnostic-only
   helper addition, `microphp_compact_marker()`, in
   `platform/pico/heap_probe.c` (not a php-src patch; a direct edit to

@@ -57,3 +57,4 @@
 056-oparray-growth-markers.patch
 057-literal-markers.patch
 058-string-interning-markers.patch
+059-small-request-intern-table.patch

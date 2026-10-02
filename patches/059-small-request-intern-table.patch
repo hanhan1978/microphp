@@ -1,0 +1,98 @@
+Subject: Reduce the request intern table's initial capacity (experiment)
+
+reviews/226 accepted the Stage 222 correction's hardware evidence
+(reviews/225-stage-222fix-raw-serial.log, 16,017 bytes/147 lines,
+relevant sequence complete though the final panic message itself cuts
+off after "Out of memo"): MP:IL:STR:B, MP:NSR:B, MP:NSR:PERM:MISS,
+MP:NSR:REQ:MISS, MP:NSR:COPY:B, MP:NSR:COPY:A, MP:NSR:ADD:B, and
+MP:AIS:HASH:B all appeared -- MP:AIS:HASH:B exactly once, confirming
+the correction suppressed the permanent-startup log flood -- then
+"malloc 32768 failed to allocate memory" and panic. MP:AIS:HASH:A,
+MP:NSR:ADD:A, MP:IL:STR:A, and MICROPHP_RUNTIME_OK did not appear.
+Both intern-table lookups missed, the optional string copy completed,
+and the failure happened during zend_hash_add_new()'s request-table
+insertion itself.
+
+Source inspection in the review traced this to
+zend_init_interned_strings_ht() in Zend/zend_string.c:
+zend_interned_strings_activate() calls it for CG(interned_strings)
+with permanent == false, and it calls
+zend_hash_init(interned_strings, 1024, NULL, _str_dtor, permanent) --
+a 1024-entry initial capacity, with backing storage allocated lazily
+on first insertion. reviews/226 is explicit that this plausibly
+explains why the first request-table insertion cannot fit into the
+remaining heap, but that the "malloc 32768" message may reflect a
+lower-level allocation chunk rather than exactly
+HT_SIZE_EX(1024, ...), so this is accounting-level inference, not a
+directly observed byte count.
+
+reviews/226 directed one reversible, off-by-default experiment,
+reducing only the request intern table's initial capacity, leaving
+the permanent table, zend_hash_add_new() itself, Zend's hash growth
+policy, string interning semantics, and every other memory size
+unchanged:
+
+- Zend/zend_string.c's zend_init_interned_strings_ht(): the existing
+  `zend_hash_init(interned_strings, 1024, NULL, _str_dtor,
+  permanent);` call is wrapped in
+  #ifdef MICROPHP_DIAG_SMALL_REQUEST_INTERN_TABLE / #else / #endif --
+  under the diagnostic, the same call but with its capacity argument
+  changed to `permanent ? 1024 : 16` (16 only when `permanent ==
+  false`, i.e. only for the request table; 1024, unchanged, when
+  `permanent == true`); under #else, the original call with its
+  literal `1024` argument is byte-for-byte unchanged. The following
+  `if (permanent) { zend_hash_real_init_mixed(interned_strings); }`
+  statement, and both of this function's callers
+  (zend_interned_strings_init() for the permanent table,
+  zend_interned_strings_activate() for the request table), are
+  untouched.
+
+This reduces only the HashTable's INITIAL capacity, not a fixed
+ceiling: Zend's normal hash growth policy still applies afterward if
+a request ever interns more than 16 strings. No other statement in
+this function, nor zend_hash_init()'s own implementation, nor
+zend_hash_add_new(), is modified. Neither the permanent table, string
+interning semantics, literal-array growth, SET_NODE, the compiler
+arena, VM stack, AST arena, object store, symbol table, the embedded
+script, module set, nor linker layout is modified.
+
+Verified directly from the diff: the only change is the wrapped
+statement's capacity argument, guarded by a flag that defaults off;
+no existing statement is deleted, reordered, or has its semantics
+altered when the flag is undefined; no existing condition is changed.
+With MICROPHP_DIAG_SMALL_REQUEST_INTERN_TABLE undefined, this file is
+byte-for-byte identical to its pre-patches/059 state, irrespective of
+any other diagnostic flag.
+
+This is temporary, reversible, off-by-default, allocation-reducing
+instrumentation -- the first stage in this project's "diagnose, then
+reduce" sequence for this specific allocation. Per reviews/226's
+explicit instruction, no hardware flash was performed in this
+implementation stage.
+
+--- a/Zend/zend_string.c
++++ b/Zend/zend_string.c
+@@ -77,7 +77,23 @@
+ 
+ static zend_always_inline void zend_init_interned_strings_ht(HashTable *interned_strings, bool permanent)
+ {
++#ifdef MICROPHP_DIAG_SMALL_REQUEST_INTERN_TABLE
++	/* MicroPHP: temporary, off-by-default, allocation-reducing
++	 * experiment (reviews/226). reviews/226 found the 32,768-byte
++	 * allocation failure occurs inside zend_hash_add_new() while
++	 * inserting the first request-table string, and traced it to this
++	 * function: CG(interned_strings) is initialized here with a
++	 * 1024-entry initial capacity, backing storage allocated lazily on
++	 * first insertion. This only reduces the request table's INITIAL
++	 * capacity to 16 entries -- the HashTable can still grow later via
++	 * Zend's normal hash growth policy if more interned strings are
++	 * requested; this is not a fixed ceiling. The permanent table
++	 * (permanent == true) is left at 1024, unchanged, since reviews/226
++	 * found no evidence implicating it. */
++	zend_hash_init(interned_strings, permanent ? 1024 : 16, NULL, _str_dtor, permanent);
++#else
+ 	zend_hash_init(interned_strings, 1024, NULL, _str_dtor, permanent);
++#endif /* MICROPHP_DIAG_SMALL_REQUEST_INTERN_TABLE */
+ 	if (permanent) {
+ 		zend_hash_real_init_mixed(interned_strings);
+ 	}
