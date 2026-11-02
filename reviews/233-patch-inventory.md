@@ -169,21 +169,39 @@ in `reviews/229`/`231` is interpretable at all.
 
 ### Group C — patches 023–048: flag-gated module omission and heap-report telemetry (mixed roles)
 
-From here on, every patch adds exactly one new `MICROPHP_DIAG_*` compile-time
-flag (confirmed by grepping each patch's added `#if`/`#ifdef` lines — see §3)
-and is byte-for-byte identical to the pre-patch source when its flag is
-undefined. Several patches combine a real module-selection/behavior change
-(active once the flag is enabled) with heap-report telemetry in the same
-patch — these are marked "mixed".
+From here on, most patches add exactly one new `MICROPHP_DIAG_*` compile-time
+flag (confirmed by grepping each patch's added `#if`/`#ifdef` lines — see
+§3); 024 is an exception that adds two, and 040 extends an existing macro
+(039's) rather than adding a new one. Most of these patches' *guarded* hunks
+are byte-for-byte identical to the pre-patch source when the flag is
+undefined, but this is a per-patch fact, not a blanket guarantee: 023 is a
+confirmed exception — besides its flag-gated skip, it also adds
+*unconditional* heap-report calls and renames an existing phase label
+outside any `#ifdef` (verified by reading the patch body directly; see its
+entry below). No other patch in this group was found to have unconditional
+hunks beyond its guard when checked the same way (spot-checked 039, whose
+added lines are confined to its `#ifdef` block), but this was not exhaustively
+re-verified for every patch in this stage — treat "off by default" as a
+per-patch claim to check, not an inventory-wide guarantee. Several patches
+combine a real module-selection/behavior change (active once the flag is enabled) with
+heap-report telemetry in the same patch — these are marked "mixed".
 
 23. **023-ini-split-and-standard-diag.patch** — `main/main.c`. Flag:
     `MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS` (superseded by 024's curated
     table — see §3). Role: feature-omission + diagnostic-report (mixed).
     Reason: splits the ini heap interval and adds an all-or-nothing
     `standard`-registration skip diagnostic (reviews/058-ini-and-standard-ab-experiments.md).
-    Deps: 015/021/022 (needs the heap-report plumbing). Disposition:
-    cleanup-candidate — its flag is dead/superseded (see §5), but the patch
-    also carries the still-used ini-interval split; do not remove wholesale.
+    Deps: 015/021/022 (needs the heap-report plumbing). **Not fully
+    byte-identical when the flag is unset**: besides the flag-gated skip,
+    the patch also adds two *unconditional* `microphp_heap_report()` calls
+    splitting the existing ini-registration checkpoint into three, and
+    unconditionally renames that checkpoint's phase label — both outside
+    the `#ifdef MICROPHP_DIAG_SKIP_STANDARD_FUNCTIONS` guard, confirmed by
+    reading the patch body directly. Disposition: cleanup-candidate — its
+    flag is dead/superseded (see §5), but the patch's unconditional
+    heap-report/label changes are still live in every build regardless of
+    the flag; do not remove wholesale, and do not assume "off by default"
+    implies no effect for this specific patch.
 24. **024-date-and-curated-standard-diag.patch** — `Zend/zend_API.c`,
     `main/main.c`, `ext/standard/basic_functions.c`. Flags:
     `MICROPHP_DIAG_SKIP_DATE_MODULE`, `MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS`
@@ -409,12 +427,17 @@ patch — these are marked "mixed".
     memory-reduction. Reason: further reduces `CG(arena)` from 4 KiB to 1 KiB
     after 049's 1 KiB AST arena itself failed to allocate, since the 4 KiB
     compiler-arena request was consuming the Pico heap's 8 KiB growth unit
-    (reviews/181-tiny-compiler-arena-diag.md). Deps: 034 (precedence chain),
-    049. Disposition: retain-as-is (in the 33-flag profile) — **both 034 and
-    050's flags are enabled together in the known-good build**; 050 wins via
-    `#elif`, so 034's flag is a live no-op in that specific build but must
-    stay defined for 050's `#elif` chain to resolve correctly. Do not drop
-    034's flag from the build profile without re-verifying 050's `#if` chain.
+    (reviews/181-tiny-compiler-arena-diag.md). Deps: 049. Disposition:
+    retain-as-is (in the 33-flag profile) — **both 034 and 050's flags are
+    enabled together in the known-good build**, but verified against the
+    patch source, the `#if defined(TINY_COMPILER_ARENA) / #elif
+    defined(SMALL_COMPILER_ARENA) / #else` chain means the `#if` branch wins
+    *unconditionally* whenever `TINY_COMPILER_ARENA` is defined, regardless
+    of `SMALL_COMPILER_ARENA`'s state — 034's flag is not a semantic
+    prerequisite for 050's branch. Dropping 034 from the build profile would
+    not change current behavior by this chain alone, but has not been
+    hardware-validated and needs its own small stage, not an inference from
+    the `#elif` structure.
 51. **051-tiny-vm-stack-diag.patch** — `Zend/zend_execute_API.c`. Flag:
     `MICROPHP_DIAG_TINY_VM_STACK`, same explicit-precedence treatment over
     `MICROPHP_DIAG_SMALL_VM_STACK` (044); also checks
@@ -423,8 +446,11 @@ patch — these are marked "mixed".
     1 KiB after 050's 1 KiB compiler arena left only one 4 KiB page free
     (reviews/185-tiny-vm-stack-diag.md). This hardware run first reached
     `MP:ZC:AST` (AST arena success) and advanced into script compilation.
-    Deps: 044 (precedence chain), 045, 050. Disposition: retain-as-is (same
-    "both flags must stay defined" caveat as 050, for 044/051).
+    Deps: 045, 050. Disposition: retain-as-is — same correction as 050: the
+    `#if defined(TINY_VM_STACK) / #elif defined(SMALL_VM_STACK) / #else`
+    chain lets 051's branch win independently of 044's flag; 044 is not a
+    semantic prerequisite, but removing it from the build profile is an
+    untested change for a separate validated stage, not this one.
 52. **052-compile-boundary-markers.patch** — `Zend/zend_language_scanner.l`.
     Flag: `MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS`. Role: diagnostic-marker
     (no memory change). Reason: six allocation-free markers bracketing
@@ -493,17 +519,28 @@ patch — these are marked "mixed".
 
 ## 3. `MICROPHP_DIAG_*` flag inventory and the known-good build profile
 
-**38 distinct `MICROPHP_DIAG_*` macros exist across `patches/*.patch`** (one
-new macro per patch from 023 onward, except 040 which extends 039's existing
-macro rather than adding a new one, and 041/045/046/050/051/057 which also
-*reference* an earlier patch's macro in a combined guard without defining a
-new one for that reference). One additional flag,
-`MICROPHP_DIAG_MINIMAL_EVAL_SCRIPT`, is **not** in any `patches/*.patch` file
-— it lives entirely in `platform/pico/main_php.c` (confirmed by `grep -rl
-MICROPHP_DIAG platform/`), introduced at Stage 173 per PORTING.md, and
+**37 distinct `MICROPHP_DIAG_*` feature macros exist across `patches/*.patch`**
+(one new macro per patch from 023 onward, except 024 which adds two —
+`SKIP_DATE_MODULE` and `CURATED_STANDARD_FUNCTIONS` — and 040, which extends
+039's existing macro rather than adding a new one; 041/045/046/050/051/057
+also *reference* an earlier patch's macro in a combined guard without
+defining a new one for that reference). A text search for
+`MICROPHP_DIAG_[A-Z0-9_]+` over `patches/*.patch` returns 38 names, but one
+of those, `MICROPHP_DIAG_CFLAGS`, is the build-environment variable name
+used in patch prose and `scripts/build.sh` to *pass* these flags — it never
+appears in a C `#if`/`#ifdef` and is not itself a feature macro (confirmed:
+no `#if`/`#ifdef` line in any patch tests it). One additional real feature
+flag, `MICROPHP_DIAG_MINIMAL_EVAL_SCRIPT`, is **not** in any `patches/*.patch`
+file — it lives entirely in `platform/pico/main_php.c` (confirmed by `grep
+-rl MICROPHP_DIAG platform/`), introduced at Stage 173 per PORTING.md, and
 selects which embedded script string gets linked in. It is forwarded into
 the build the same way as the `php-src` flags, via `platform/pico/CMakeLists.txt`'s
-`MICROPHP_DIAG_CFLAGS` passthrough (reviews/172).
+`MICROPHP_DIAG_CFLAGS` passthrough (reviews/172). **Total: 38 feature macros
+(37 in patches + 1 platform-only). The known-good build enables 33 of them;
+the other 5 — `SKIP_STANDARD_FUNCTIONS`, `STANDARD_MINIT_HEAP_REPORTS`,
+`POST_MINIT_HEAP_REPORTS`, `REQUEST_STARTUP_HEAP_REPORTS`, and
+`ZEND_ACTIVATE_HEAP_REPORTS` — are off (see below for the exact 33-name
+list and why each of the 5 is excluded).**
 
 **Tracing-only flags (print markers/heap numbers; zero behavior change when
 enabled or disabled):** `COMPACT_INIT_COMPILER_MARKERS`,
@@ -562,20 +599,67 @@ decisions. Readers of the task prompt expecting exactly "two" should note
 both pairs exist; Stage 213's is the one literally phrased as "removing only
 the two... flags" in `PORTING.md`.
 
-**Discrepancy found:** `scripts/build.sh`'s own commented-out
-`MICROPHP_DIAG_CFLAGS=` line (last edited by the Stage 227 commit itself,
-`d474447`, to append `SMALL_REQUEST_INTERN_TABLE`) still contains
-`-DMICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS=1` and
+**The exact 33-name known-good profile**, read directly from the retained
+build artifact `build/platform/compile_commands.json`'s one `main_php.c`
+entry (33 unique `-DMICROPHP_DIAG_*=1` definitions; the adjacent
+`build/platform/microphp.uf2` on disk still hashes to
+`efd419a262ea4c9f634de272cbf76ec8f8092dff6cbdf5138edfb67617d4d1c9`,
+matching the flashed known-good UF2) — this is a local, untracked build
+artifact from Stage 227, not a tracked/reproducible manifest, cited here as
+the authoritative record of what was actually compiled:
+
+```
+MICROPHP_DIAG_AUTOGLOBAL_BOUNDARIES
+MICROPHP_DIAG_COMPACT_INIT_COMPILER_MARKERS
+MICROPHP_DIAG_COMPILE_BOUNDARY_MARKERS
+MICROPHP_DIAG_CONDITIONAL_STEP_MARKERS
+MICROPHP_DIAG_CURATED_STANDARD_FUNCTIONS
+MICROPHP_DIAG_EXPR_COMPILE_MARKERS
+MICROPHP_DIAG_LAZY_GPCF_AUTO_GLOBALS
+MICROPHP_DIAG_LITERAL_MARKERS
+MICROPHP_DIAG_MINIMAL_EVAL_SCRIPT
+MICROPHP_DIAG_MINIMAL_URI_MODULE
+MICROPHP_DIAG_OPARRAY_GROWTH_MARKERS
+MICROPHP_DIAG_SKIP_DATE_MODULE
+MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION
+MICROPHP_DIAG_SKIP_REFLECTION_MODULE
+MICROPHP_DIAG_SKIP_SPL_MODULE
+MICROPHP_DIAG_SKIP_STANDARD_DIR_SUBMODULE
+MICROPHP_DIAG_SKIP_STANDARD_FILE_SUBMODULE
+MICROPHP_DIAG_SKIP_STANDARD_FTP_URL_WRAPPER
+MICROPHP_DIAG_SKIP_STANDARD_HTTP_URL_WRAPPER
+MICROPHP_DIAG_SKIP_STANDARD_SYMBOLS
+MICROPHP_DIAG_SKIP_STANDARD_URL_SCANNER_SUBMODULE
+MICROPHP_DIAG_SKIP_STANDARD_USER_FILTERS_SUBMODULE
+MICROPHP_DIAG_SKIP_STANDARD_USER_STREAMS_SUBMODULE
+MICROPHP_DIAG_SMALL_AST_ARENA
+MICROPHP_DIAG_SMALL_COMPILER_ARENA
+MICROPHP_DIAG_SMALL_OBJECT_STORE
+MICROPHP_DIAG_SMALL_REQUEST_INTERN_TABLE
+MICROPHP_DIAG_SMALL_SYMBOL_TABLE
+MICROPHP_DIAG_SMALL_VM_STACK
+MICROPHP_DIAG_STMT_COMPILE_MARKERS
+MICROPHP_DIAG_STRING_INTERNING_MARKERS
+MICROPHP_DIAG_TINY_COMPILER_ARENA
+MICROPHP_DIAG_TINY_VM_STACK
+```
+
+**Discrepancy found (corrected in Stage 235):** `scripts/build.sh`'s own
+commented-out `MICROPHP_DIAG_CFLAGS=` line (last edited by the Stage 227
+commit itself, `d474447`, to append `SMALL_REQUEST_INTERN_TABLE`) still
+contained `-DMICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS=1` and
 `-DMICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS=1` — the two flags Stage 213
 removed from the quiet lineage five patches earlier. Counting the unique
-macros in that comment line gives **35**, not 33. The comment was evidently
+macros in that comment line gave **35**, not 33. The comment was evidently
 never edited when Stage 213 dropped those two flags, even though three later
-commits (218/222/227) kept appending to the same line. **This comment is
-stale and does not describe the actual validated build profile** — it is a
-documentation bug, not evidence that those two flags are secretly back in
-the known-good build (review 227's own `compile_commands.json` count of 33
-is the authoritative, independently-verified figure, not the comment text).
-See §5 for a proposed fix.
+commits (218/222/227) kept appending to the same line. **This comment was
+stale and did not describe the actual validated build profile** — it was a
+documentation bug, not evidence that those two flags were secretly back in
+the known-good build (the `compile_commands.json` count of 33 above is the
+authoritative, independently-verified figure, not the comment text). Stage
+235 corrected the comment to the exact 33-name list above, removing only
+those two tokens and preserving every other token and its order; see
+`reviews/235-codex-cflags-comment-correction.md` for the verification.
 
 ## 4. Patch-series integrity check
 
@@ -601,10 +685,13 @@ See §5 for a proposed fix.
   the task's explicit instruction that a full rebuild/flash is not required
   for a documentation-only stage.
 
-## 5. Recommended next cleanup stage
+## 5. Recommended next cleanup stage (implemented in Stage 235)
 
 **Smallest, lowest-risk candidate: fix the stale `scripts/build.sh` comment
-to match the actually-validated 33-flag profile.**
+to match the actually-validated 33-flag profile.** This was implemented as
+Stage 235; see `reviews/235-codex-cflags-comment-correction.md` for the
+executed verification. Recorded here as originally scoped, with the
+corrections Stage 234's review required:
 
 - Exact change: in the commented-out
   `# MICROPHP_DIAG_CFLAGS="..."` line (the block discussed in §3), remove
@@ -613,31 +700,35 @@ to match the actually-validated 33-flag profile.**
   documented decision (`PORTING.md`) and Stage 227's independently-verified
   33-flag `compile_commands.json` count (reviews/227). No other line in the
   comment changes.
-- Why this one, and not a code removal: every `MICROPHP_DIAG_*`-gated patch
-  in this inventory is confirmed byte-identical to its pre-patch state when
-  undefined (checked per-patch in the review that introduced it, e.g.
-  reviews/227 for 059). AGENTS.md explicitly says not to equate a `-diag`
-  filename with safe removal, and this stage found no patch whose removal
-  (as opposed to leaving its flag off) has been hardware-validated as safe.
-  A comment-text fix carries none of that risk: it changes zero compiled
-  bytes, since the line is already commented out and used only as a
-  copy/paste reference for `docker compose run --rm -e
-  MICROPHP_DIAG_CFLAGS="..."` invocations.
+- Why this one, and not a code removal: AGENTS.md explicitly says not to
+  equate a `-diag` filename with safe removal, and this stage found no
+  patch whose removal (as opposed to leaving its flag off) has been
+  hardware-validated as safe — "off by default" must be checked per patch
+  (see 023's exception in §2), not assumed inventory-wide. A comment-text
+  fix avoids that question entirely: it changes zero compiled bytes, since
+  the line is already commented out and used only as a copy/paste reference
+  for `docker compose run --rm -e MICROPHP_DIAG_CFLAGS="..."` invocations.
 - Proposed behavior after cleanup: the reference comment in `scripts/build.sh`
-  reads exactly 33 flags, matching what `reviews/227`'s
+  reads exactly the 33 flags listed in §3, matching what `reviews/227`'s
   `compile_commands.json` check already measured for the flashed, known-good
   UF2 (`efd419a2...`). No `.patch` file changes; `patches/series` is
   untouched.
-- Baseline comparison and build checks for that stage: rebuild with
-  `docker compose run --rm -e MICROPHP_DIAG_CFLAGS="<corrected 33-flag
-  string>" builder scripts/build.sh prepare-php` then `... php`, confirm via
-  `compile_commands.json` that exactly 33 `-DMICROPHP_DIAG_*` flags still
-  reach `main_php.c`, and confirm the resulting UF2's SHA-256 is unchanged
-  (`efd419a262ea4c9f634de272cbf76ec8f8092dff6cbdf5138edfb67617d4d1c9`) — since
-  this is a comment-only edit, the build output must be byte-identical.
-- Hardware evidence needed: none. If the UF2 hash is confirmed unchanged,
-  no reflash is required; this is a pure documentation-accuracy fix with a
-  build check, not a behavior change.
+- Verification for a comment-only change (no rebuild required): diff the
+  corrected comment line's macro set against the retained
+  `build/platform/compile_commands.json`'s saved `main_php.c` entry (33
+  names, §3's list) and confirm an exact match; run `bash -n scripts/build.sh`
+  to confirm the script still parses; run `git diff --check`; and confirm
+  the actual diff touches only comment lines (no shell logic, no
+  `CFLAGS`/`LDFLAGS` assignment, no patch/series/php-src/firmware file). Do
+  **not** require a fresh rebuild's UF2 hash to equal `efd419a2...` as a
+  pass/fail gate for a comment-only edit — the saved hash identifies the
+  already-flashed artifact, and prior independent builds have reproduced
+  matching size and behavior with a *different* UF2 hash (build metadata),
+  so a hash mismatch alone is not a failure signal here. If a build is run
+  anyway, investigate any difference rather than treating a hash mismatch
+  alone as disqualifying.
+- Hardware evidence needed: none — this is a documentation-accuracy fix
+  with no compiler-flag or shell-logic change.
 - Secondary, larger candidate (not recommended yet, needs its own stage and
   fresh hardware evidence): flag-gate the four always-on Group B markers
   (019–022) so a "quiet" build can omit them too, the same way every later
