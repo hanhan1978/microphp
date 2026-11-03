@@ -32,10 +32,16 @@ in the #else path), with one allocation-free diagnostic marker
 reusing microphp_heap_report() placed before module startup, and no
 other change: the additional_functions table and dl()'s own
 implementation remain compiled, and php_module_startup()'s generic
-additional-functions block is untouched -- it naturally takes its
-existing "skipped" path (added by the now-retired patches/039, see
-below) because the SAPI pointer is now NULL, with no edit to
-main/main.c needed.
+additional-functions block (pristine upstream PHP: `if
+(sapi_module.additional_functions) { ... }`, not added by any
+MicroPHP patch) is untouched -- it naturally takes its existing
+"skipped" branch because the SAPI pointer is now NULL, with no edit
+to main/main.c needed. (Correction, reviews/241: the now-retired
+patches/039/040 never added this skip branch itself -- they only
+added an off-by-default diagnostic heap-report of whether the branch
+was taken or skipped, retired below along with their shared flag. The
+underlying skip behavior this patch relies on is unrelated to that
+retirement and was never at risk from it.)
 
 Rebased (reviews/238): patches/032, patches/039, and patches/040 were
 retired to patches/retired/ -- all three were diagnostics whose flags
