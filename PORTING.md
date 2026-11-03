@@ -1711,6 +1711,44 @@
   registration culminating in `standard` 86,016 bytes, now curated).
   Source execution and a validated device interaction model remain
   unverified.
+- Stage 233 inventoried all 59 patches and the known-good 33-flag
+  profile (`reviews/233-patch-inventory.md`), confirming
+  `MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS` (patches/032) and
+  `MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS` (patches/039,
+  patches/040) were both off-by-default and absent from that profile.
+  Reviews/234/236 directed retiring patches/032 only, which exposed a
+  more serious finding: removing just that one patch and reapplying
+  the rest with `patch --fuzz=0` did not fail loudly. Patches/040
+  failed outright, but patches/039 silently reapplied its
+  "before/after `zend_finalize_system_id`" markers roughly 90 lines
+  away from the real call, onto an unrelated
+  `zend_interned_strings_switch_storage(1)` / `#if ZEND_RC_DEBUG`
+  block — a clean exit code alone did not prove correct placement.
+  Reviews/237 directed retiring all three together instead of
+  patch-by-patch. Stage 238 moved
+  `patches/032-request-startup-heap-reports.patch`,
+  `patches/039-post-minit-heap-reports.patch`, and
+  `patches/040-extend-post-minit-heap-reports.patch` to
+  `patches/retired/` (kept, not deleted, per user preference) and
+  removed their three lines from `patches/series`, leaving 56 active
+  patches with the surviving numbering unchanged. `patches/041`
+  originally widened patches/039's extern declaration of
+  `microphp_heap_report()` in `sapi/embed/php_embed.c`; Stage 238
+  rebased it to supply its own standalone declaration guarded solely
+  by `MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION`, with no other behavior
+  change. The 56-patch stack reapplies cleanly with `--fuzz=0` from
+  the pinned, clean submodule, and the preprocessed `main/main.c` and
+  `sapi/embed/php_embed.c` (built with the identical saved 33-flag
+  profile, `gcc -E`, line directives and blank lines stripped) are
+  identical between the original 59-patch and the retired 56-patch
+  stack except for one inert `__LINE__`-derived literal in a
+  `zend_bailout()` call site in `main.c` (the file is physically
+  shorter; `sapi/embed/php_embed.c` is byte-for-byte identical). See
+  `reviews/238-retire-inactive-post-minit-diagnostics.md` for the
+  full build record. Do not equate this
+  retirement with a general license to remove `-diag`-named patches
+  without the same per-patch flag-guard and placement verification;
+  see `patches/retired/README.md`.
 - 59 porting patches accepted: `patches/001-configure-optional-inet-functions.patch`,
   `patches/002-zend-optional-sigsetjmp.patch`,
   `patches/003-zend-virtual-cwd-optional-dirent.patch`,

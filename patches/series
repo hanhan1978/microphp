@@ -30,15 +30,30 @@
 029-skip-standard-symbols-diag.patch
 030-skip-standard-file-submodule-diag.patch
 031-skip-standard-dir-submodule-diag.patch
-032-request-startup-heap-reports.patch
+# 032-request-startup-heap-reports.patch retired (reviews/238): its
+# flag, MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS, was absent from the
+# hardware-validated 33-flag build; every hunk was behind that #ifdef
+# with no unconditional change. Moved to patches/retired/ rather than
+# deleted, to keep the file visible in the working tree. See
+# patches/retired/README.md and patches/retired/032-request-startup-heap-reports.patch.
 033-zend-activate-heap-reports.patch
 034-small-compiler-arena-diag.patch
 035-compact-init-compiler-markers.patch
 036-skip-standard-user-streams-submodule-diag.patch
 037-skip-standard-http-url-wrapper-diag.patch
 038-skip-standard-ftp-url-wrapper-diag.patch
-039-post-minit-heap-reports.patch
-040-extend-post-minit-heap-reports.patch
+# 039-post-minit-heap-reports.patch and
+# 040-extend-post-minit-heap-reports.patch retired (reviews/238): their
+# shared flag, MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS, was absent from
+# the hardware-validated 33-flag build; every hunk in both was behind
+# that #ifdef with no unconditional change. Moved to patches/retired/
+# rather than deleted. patches/041 originally widened 039's extern
+# declaration of microphp_heap_report() in sapi/embed/php_embed.c;
+# 041 was rebased in this same stage to supply its own standalone
+# declaration guarded solely by MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION,
+# with no other behavior change. See patches/retired/README.md,
+# patches/retired/039-post-minit-heap-reports.patch, and
+# patches/retired/040-extend-post-minit-heap-reports.patch.
 041-skip-embed-dl-function.patch
 042-skip-standard-user-filters-submodule-diag.patch
 043-skip-standard-url-scanner-submodule-diag.patch

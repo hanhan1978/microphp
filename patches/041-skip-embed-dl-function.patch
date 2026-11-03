@@ -33,38 +33,47 @@ reusing microphp_heap_report() placed before module startup, and no
 other change: the additional_functions table and dl()'s own
 implementation remain compiled, and php_module_startup()'s generic
 additional-functions block is untouched -- it naturally takes its
-existing "skipped" path (added by patches/040) because the SAPI
-pointer is now NULL, with no edit to main/main.c needed.
+existing "skipped" path (added by the now-retired patches/039, see
+below) because the SAPI pointer is now NULL, with no edit to
+main/main.c needed.
+
+Rebased (reviews/238): patches/032, patches/039, and patches/040 were
+retired to patches/retired/ -- all three were diagnostics whose flags
+(MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS,
+MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS) are absent from the
+hardware-validated 33-flag build, and every one of their hunks was
+confirmed behind that #ifdef with no unconditional change. This patch
+originally widened patches/039's existing extern declaration of
+microphp_heap_report() in sapi/embed/php_embed.c (guarded by
+MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS) to also cover
+MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION, so it depended on patches/039
+being applied first. With patches/039 retired, that declaration no
+longer exists for this patch to widen, so this patch now supplies its
+own standalone declaration, guarded solely by
+MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION, at the same insertion point
+(immediately after the additional_functions[] table, before
+php_embed_init()). The additional_functions-assignment hunk below is
+unchanged from the original patch -- it never depended on patches/039
+and reapplies against pristine sapi/embed/php_embed.c with no edit.
 
 Added in sapi/embed/php_embed.c:
 
-- The additional_functions-table extern declaration of
-  microphp_heap_report() (added by patches/039, previously guarded
-  solely by MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS) is now guarded by
-  `defined(MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS) ||
-  defined(MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION)`, so it remains
-  available to either diagnostic independently, without duplicating
-  the declaration. No other change to that declaration or its
-  surrounding comment's substance.
+- A new, standalone extern declaration of microphp_heap_report(),
+  guarded solely by `#ifdef MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION`,
+  immediately after the additional_functions[] table and before
+  php_embed_init(). main/main.c's own unconditional
+  `extern void microphp_heap_report(const char *phase);` (from
+  patches/020/024) is not visible to this separate translation unit,
+  so a local declaration is required whenever this flag alone is set.
 - In php_embed_init(), the single
   `php_embed_module.additional_functions = additional_functions;`
-  statement is now wrapped in
+  statement is wrapped in
   `#ifdef MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION / #else / #endif`.
   Under the diagnostic, the assignment becomes NULL and one
   microphp_heap_report("embed_init: skipped dl() additional function
   (diagnostic)") call follows, before the MINIT
   (php_embed_module.startup()) call a few lines below. Under #else,
   the line is byte-for-byte the original.
-
-This candidate build swaps MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS out
-for MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION, per reviews/136's explicit
-instruction that the detailed post-MINIT telemetry has completed its
-purpose: the fifteen Stage 125 flags plus this new one make sixteen
-diagnostic definitions, the same count as Stage 129/133's candidates.
-MICROPHP_DIAG_STANDARD_MINIT_HEAP_REPORTS remains omitted.
-MICROPHP_DIAG_REQUEST_STARTUP_HEAP_REPORTS,
-MICROPHP_DIAG_ZEND_ACTIVATE_HEAP_REPORTS, the Stage 101 4 KiB compiler
-arena, and the compact compiler markers are unchanged.
 
 Verified directly from the diff: the only functional-path change is
 the additional_functions assignment, which is behavior-identical to
@@ -75,45 +84,35 @@ this experiment tests registration and API exposure only, and any
 resulting link-time section removal is a --gc-sections consequence,
 not a source deletion by this patch. No other function, module,
 wrapper, finalization phase, observer phase, or cache phase is
-touched. With MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION and
-MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS both undefined, this file is
-byte-for-byte identical to its patches/039 state except for the single
-widened #if guard line (a no-op when neither flag is defined).
+touched. With MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION undefined, this
+file is byte-for-byte identical to its pre-patch (pristine, modulo
+patches/001-038 and patches/019) state.
 
 This is temporary, reversible, off-by-default diagnostic
 instrumentation. Per reviews/136's explicit instruction, no hardware
-flash was performed in this implementation stage.
+flash was performed in the original implementation stage; the
+reviews/238 rebase is a build-only correction with no behavior change
+and likewise performed no hardware flash.
 
 --- a/sapi/embed/php_embed.c
 +++ b/sapi/embed/php_embed.c
-@@ -159,7 +159,7 @@
- 	ZEND_FE_END
- };
- 
--#ifdef MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS
-+#if defined(MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS) || defined(MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION)
- /* MicroPHP: temporary, off-by-default, observation-only diagnostic
-  * (reviews/128). reviews/126/128 confirmed both the HTTP and FTP
-  * URL-wrapper omissions (patches/037, patches/038) work on hardware
-@@ -181,9 +181,13 @@
-  * order. Declared here since main/main.c's own unconditional
-  * `extern void microphp_heap_report(const char *phase);` (from
-  * patches/020/024) is not visible to this separate translation unit.
-- * See reviews/128-codex-review-stage-125-hardware.md. */
-+ * See reviews/128-codex-review-stage-125-hardware.md. Reused, unchanged,
-+ * by MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION (reviews/136) for one
-+ * additional marker below; this declaration is unconditional in
-+ * main/main.c (patches/020/024) but not visible to this separate
-+ * translation unit. */
- extern void microphp_heap_report(const char *phase);
--#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS */
-+#endif /* MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS || MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION */
- 
- EMBED_SAPI_API int php_embed_init(int argc, char **argv)
- {
-@@ -262,7 +266,12 @@
+@@ -160,0 +161,13 @@
++
++#ifdef MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION
++/* MicroPHP: off-by-default diagnostic (reviews/136). Declared here, in
++ * this separate translation unit, because main/main.c's own
++ * unconditional `extern void microphp_heap_report(const char *phase);`
++ * (from patches/020/024) is not visible here. Previously shared with
++ * the now-retired MICROPHP_DIAG_POST_MINIT_HEAP_REPORTS diagnostic
++ * (patches/retired/039-post-minit-heap-reports.patch); this patch now
++ * supplies its own standalone declaration, guarded solely by this
++ * flag, so it no longer depends on patches/039. See
++ * reviews/136-codex-review-skip-embed-dl-function.md and reviews/238. */
++extern void microphp_heap_report(const char *phase);
++#endif /* MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION */
+@@ -236,8 +249,13 @@
  	php_embed_module.ini_entries = HARDCODED_INI;
- 
+
  	/* SAPI-provided functions. */
 +#ifdef MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION
 +	php_embed_module.additional_functions = NULL;
@@ -121,6 +120,7 @@ flash was performed in this implementation stage.
 +#else
  	php_embed_module.additional_functions = additional_functions;
 +#endif /* MICROPHP_DIAG_SKIP_EMBED_DL_FUNCTION */
- 
+
  	if (argv) {
  		php_embed_module.executable_location = argv[0];
+ 	}
